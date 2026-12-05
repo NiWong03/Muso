@@ -4,6 +4,7 @@ struct LibraryView: View {
     let tracks: [MusicTrack]
     @ObservedObject var library: LibraryStore
     @ObservedObject var player: AVPlayerService
+    @ObservedObject var downloads: DownloadManager
     @State private var showsCreatePlaylist = false
 
     private var savedTracks: [MusicTrack] { tracks.filter { library.savedTrackIDs.contains($0.id) } }
@@ -11,6 +12,37 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("Offline") {
+                    NavigationLink {
+                        DownloadsView(downloads: downloads, player: player, library: library)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(HomePalette.coral)
+                                .frame(width: 40, height: 40)
+                                .background(HomePalette.coral.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Downloads").font(.headline)
+                                if !downloads.activeDownloads.isEmpty {
+                                    Text("\(downloads.tracks.count) downloaded · \(downloads.activeDownloads.count) downloading")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                } else if downloads.tracks.isEmpty {
+                                    Text("Play songs without internet")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text("\(downloads.tracks.count) songs · \(downloads.formattedStorageSize)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
                 Section("Playlists") {
                     if library.playlists.isEmpty {
                         ContentUnavailableView("No Playlists Yet", systemImage: "music.note.list",
@@ -19,10 +51,13 @@ struct LibraryView: View {
                     }
                     ForEach(library.playlists) { playlist in
                         NavigationLink {
-                            UserPlaylistView(playlistID: playlist.id, library: library, player: player)
+                            UserPlaylistView(playlistID: playlist.id, library: library, player: player, downloads: downloads)
                         } label: {
                             HStack(spacing: 12) {
-                                MusicArtwork(url: playlist.tracks.first?.thumbnailURL)
+                                MusicArtwork(
+                                    url: playlist.tracks.first?.thumbnailURL,
+                                    localURL: playlist.tracks.first.flatMap { downloads.localArtworkURL(for: $0.id) }
+                                )
                                     .frame(width: 58, height: 58)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(playlist.name).font(.headline)
@@ -138,7 +173,7 @@ struct AddToPlaylistMenu: View {
                 .font(.system(size: minimal ? 14 : 17, weight: .regular))
                 .foregroundStyle(minimal ? Color.secondary : Color.accentColor)
                 .frame(width: minimal ? 28 : 36, height: minimal ? 28 : 36)
-                .background(minimal ? Color.secondary.opacity(0.08) : .clear, in: Circle())
+                .background(minimal ? Color(.tertiarySystemFill) : .clear, in: Circle())
                 .frame(width: minimal ? 44 : 36, height: minimal ? 44 : 36).contentShape(Rectangle())
             }
         }
@@ -152,6 +187,7 @@ struct UserPlaylistView: View {
     let playlistID: UUID
     @ObservedObject var library: LibraryStore
     @ObservedObject var player: AVPlayerService
+    @ObservedObject var downloads: DownloadManager
     private var playlist: UserPlaylist? { library.playlists.first { $0.id == playlistID } }
 
     var body: some View {
@@ -165,9 +201,16 @@ struct UserPlaylistView: View {
                         Section {
                             ForEach(Array(playlist.tracks.enumerated()), id: \.offset) { index, video in
                                 HStack {
-                                    Button { player.playVideos(playlist.tracks, startAt: index) } label: { MusicVideoRow(video: video) }
+                                    Button { player.playVideos(playlist.tracks, startAt: index) } label: {
+                                        MusicVideoRow(
+                                            video: video,
+                                            localArtworkURL: downloads.localArtworkURL(for: video.id),
+                                            isDownloaded: downloads.isDownloaded(video.id)
+                                        )
+                                    }
                                         .buttonStyle(.plain)
-                                    TrackDetailsMenu(video: video, player: player, library: library) {
+                                    DownloadActionButton(video: video, downloads: downloads)
+                                    TrackDetailsMenu(video: video, player: player, library: library, downloads: downloads) {
                                         library.removeTrack(video.id, from: playlistID)
                                     }
                                 }

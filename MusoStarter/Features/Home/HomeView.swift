@@ -6,6 +6,8 @@ struct HomeView: View {
     @ObservedObject var player: AVPlayerService
     @ObservedObject var viewModel: HomeViewModel
     @ObservedObject var library: LibraryStore
+    @ObservedObject var appearance: AppearanceStore
+    @ObservedObject var downloads: DownloadManager
     @State private var playlistTrack: MusicVideo?
     @State private var showsAccount = false
     @State private var showsCreatePlaylist = false
@@ -52,7 +54,7 @@ struct HomeView: View {
             .sheet(item: $playlistTrack) { track in
                 TrackPlaylistPicker(library: library, track: track)
             }
-            .sheet(isPresented: $showsAccount) { SettingsView(auth: auth, history: history) }
+            .sheet(isPresented: $showsAccount) { SettingsView(auth: auth, history: history, appearance: appearance, downloads: downloads, trackResume: player.trackResumeStore) }
             .sheet(isPresented: $showsCreatePlaylist) {
                 CreatePlaylistView(library: library) { _ in }
                     .presentationDetents([.medium])
@@ -74,13 +76,13 @@ struct HomeView: View {
                     ForEach(Array(topPicks.prefix(12).enumerated()), id: \.element.id) { index, video in
                         Button { player.playVideos(topPicks, startAt: index) } label: {
                             VStack(alignment: .leading, spacing: 10) {
-                                MusicArtwork(url: video.thumbnailURL)
+                                MusicArtwork(url: video.thumbnailURL, localURL: downloads.localArtworkURL(for: video.id))
                                     .frame(width: 264, height: 264)
                                     .overlay(alignment: .bottomTrailing) {
                                         Image(systemName: "play.fill")
                                             .font(.body).foregroundStyle(.white)
                                             .frame(width: 40, height: 40)
-                                            .background(.ultraThinMaterial, in: Circle())
+                                            .background(.black.opacity(0.55), in: Circle())
                                             .padding(12)
                                     }
                                 Text(video.title).font(.headline).lineLimit(2)
@@ -105,7 +107,7 @@ struct HomeView: View {
                     ForEach(Array(history.recent.prefix(50).enumerated()), id: \.element.id) { index, video in
                         Button { player.playVideos(history.recent, startAt: index) } label: {
                             VStack(alignment: .leading, spacing: 8) {
-                                MusicArtwork(url: video.thumbnailURL).frame(width: 158, height: 158)
+                                MusicArtwork(url: video.thumbnailURL, localURL: downloads.localArtworkURL(for: video.id)).frame(width: 158, height: 158)
                                 Text(video.title).font(.subheadline.weight(.medium)).lineLimit(2)
                                 ArtistName(video: video).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }.frame(width: 158, alignment: .leading)
@@ -122,10 +124,14 @@ struct HomeView: View {
             carousel {
                 ForEach(library.playlists) { playlist in
                     NavigationLink {
-                        UserPlaylistView(playlistID: playlist.id, library: library, player: player)
+                        UserPlaylistView(playlistID: playlist.id, library: library, player: player, downloads: downloads)
                     } label: {
                         VStack(alignment: .leading, spacing: 8) {
-                            MusicArtwork(url: playlist.tracks.first?.thumbnailURL, symbol: "music.note.list")
+                            MusicArtwork(
+                                url: playlist.tracks.first?.thumbnailURL,
+                                localURL: playlist.tracks.first.flatMap { downloads.localArtworkURL(for: $0.id) },
+                                symbol: "music.note.list"
+                            )
                                 .frame(width: 158, height: 158)
                             Text(playlist.name).font(.subheadline.weight(.medium)).lineLimit(2)
                             Text("\(playlist.tracks.count) songs").font(.caption).foregroundStyle(.secondary)
@@ -157,7 +163,7 @@ struct HomeView: View {
                     ForEach(stationSeeds) { seed in
                         Button { player.playStation(seed: seed) } label: {
                             VStack(alignment: .leading, spacing: 8) {
-                                MusicArtwork(url: seed.thumbnailURL, symbol: "dot.radiowaves.left.and.right")
+                                MusicArtwork(url: seed.thumbnailURL, localURL: downloads.localArtworkURL(for: seed.id), symbol: "dot.radiowaves.left.and.right")
                                     .frame(width: 190, height: 190)
                                     .overlay(alignment: .bottomLeading) {
                                         Label("STATION", systemImage: "dot.radiowaves.left.and.right")
@@ -203,6 +209,7 @@ struct HomeView: View {
 
     @ViewBuilder private func queueActions(_ video: MusicVideo) -> some View {
         Button("Add to playlist", systemImage: "text.badge.plus") { playlistTrack = video }
+        DownloadMenuItems(video: video, downloads: downloads)
         Divider()
         Button("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.enqueue(video, next: true) }
         Button("Add to end", systemImage: "text.append") { player.enqueue(video) }

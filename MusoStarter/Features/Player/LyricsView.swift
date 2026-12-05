@@ -180,7 +180,7 @@ private struct SyncedLyricsView: View {
                   let range = text[cursor...].range(of: word.word) else { continue }
             if word.start <= milliseconds && milliseconds < word.end {
                 text[range].foregroundColor = Color.primary
-                text[range].backgroundColor = HomePalette.coral.opacity(0.2)
+                text[range].backgroundColor = HomePalette.coral.opacity(0.26)
             }
             cursor = range.upperBound
         }

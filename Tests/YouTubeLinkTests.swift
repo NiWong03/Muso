@@ -49,7 +49,7 @@ struct YouTubeLinkTests {
         service.cancel = true
         await model.openVideo()
         precondition(model.video == nil && model.errorMessage == nil && !model.isLoading)
-        do { try await testYouTubeSearch(); await testPersonalization() } catch { fatalError("Search checks failed: \(error)") }
+        do { try await testYouTubeSearch(); await testPersonalization(); await testDownloadsAndResume() } catch { fatalError("Search checks failed: \(error)") }
         print("Passed: 18 link cases, metadata, fresh playback resolution, failures, cancellation.")
     }
 }

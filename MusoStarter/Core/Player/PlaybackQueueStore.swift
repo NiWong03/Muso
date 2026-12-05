@@ -13,6 +13,9 @@ final class PlaybackQueueStore: ObservableObject {
     @Published private(set) var entries: [QueueEntry] = []
     @Published private(set) var index = 0
     @Published var autoplay: Bool = true { didSet { save() } }
+    private(set) var savedPosition: Double = 0
+    private(set) var savedDuration: Double = 0
+    private(set) var savedTrackID: String?
     private var preservesCollectionOrder = false
     private var radioHistory: [MusicVideo] = []
     var radioExclusions: [MusicVideo] { radioHistory + entries.map(\.video) }
@@ -28,6 +31,7 @@ final class PlaybackQueueStore: ObservableObject {
         let selected = entries.indices.contains(startAt) ? entries[startAt] : entries.first
         self.entries = preserveOrder ? entries : deduplicated(entries, preserving: selected)
         index = selected.flatMap { selected in self.entries.firstIndex(where: { $0.id == selected.id }) } ?? 0
+        resetSavedPositionForCurrentTrack()
         save()
     }
     func replaceCollection(_ videos: [MusicVideo], startingAt index: Int) {
@@ -111,12 +115,27 @@ final class PlaybackQueueStore: ObservableObject {
         }
     }
 
-    func select(_ id: UUID) { if let next = entries.firstIndex(where: { $0.id == id }) { index = next; save() } }
+    func select(_ id: UUID) {
+        if let next = entries.firstIndex(where: { $0.id == id }) {
+            let changed = next != index
+            index = next
+            if changed { resetSavedPositionForCurrentTrack() }
+            save()
+        }
+    }
     @discardableResult func advance() -> Bool {
-        guard hasNext else { return false }; index += 1; save(); return true
+        guard hasNext else { return false }
+        index += 1
+        resetSavedPositionForCurrentTrack()
+        save()
+        return true
     }
     @discardableResult func previous() -> Bool {
-        guard index > 0 else { return false }; index -= 1; save(); return true
+        guard index > 0 else { return false }
+        index -= 1
+        resetSavedPositionForCurrentTrack()
+        save()
+        return true
     }
     func remove(_ id: UUID) {
         guard let position = entries.firstIndex(where: { $0.id == id }), position != index else { return }
@@ -128,10 +147,73 @@ final class PlaybackQueueStore: ObservableObject {
         guard let position = entries.firstIndex(where: { $0.id == id }), position > index + 1 else { return }
         entries.swapAt(position, position - 1); save()
     }
-    func clear() { entries = []; radioHistory = []; index = 0; save() }
-    private struct State: Codable { let entries: [QueueEntry]; let index: Int; let autoplay: Bool; let radioHistory: [MusicVideo]?; let preservesCollectionOrder: Bool? }
+    func clear() {
+        entries = []
+        radioHistory = []
+        index = 0
+        savedPosition = 0
+        savedDuration = 0
+        savedTrackID = nil
+        save()
+    }
+
+    func updatePlaybackPosition(_ position: Double, duration: Double, forTrackID trackID: String) {
+        guard current?.video.id == trackID else { return }
+        savedTrackID = trackID
+        savedPosition = position.isFinite && position >= 0 ? position : 0
+        savedDuration = duration.isFinite && duration > 0 ? duration : savedDuration
+        save()
+    }
+
+    func clearPlaybackPosition() {
+        savedPosition = 0
+        savedDuration = 0
+        savedTrackID = current?.video.id
+        save()
+    }
+
+    func restoredPlaybackPosition() -> (elapsed: Double, duration: Double) {
+        guard let current, savedTrackID == current.video.id else {
+            return (0, 0)
+        }
+        let duration = savedDuration.isFinite && savedDuration > 0 ? savedDuration : 0
+        let elapsed = PlaybackResumePolicy.effectiveResumePosition(
+            savedPosition: savedPosition,
+            duration: duration
+        )
+        return (elapsed, duration)
+    }
+
+    private func resetSavedPositionForCurrentTrack() {
+        savedPosition = 0
+        savedDuration = 0
+        savedTrackID = current?.video.id
+    }
+
+    private struct State: Codable {
+        let entries: [QueueEntry]
+        let index: Int
+        let autoplay: Bool
+        let radioHistory: [MusicVideo]?
+        let preservesCollectionOrder: Bool?
+        let savedPosition: Double?
+        let savedDuration: Double?
+        let savedTrackID: String?
+        let savedAt: Date?
+    }
     private func save() {
-        if let data = try? JSONEncoder().encode(State(entries: entries, index: index, autoplay: autoplay, radioHistory: radioHistory, preservesCollectionOrder: preservesCollectionOrder)) { defaults.set(data, forKey: key) }
+        let snapshot = State(
+            entries: entries,
+            index: index,
+            autoplay: autoplay,
+            radioHistory: radioHistory,
+            preservesCollectionOrder: preservesCollectionOrder,
+            savedPosition: savedPosition,
+            savedDuration: savedDuration,
+            savedTrackID: savedTrackID,
+            savedAt: Date()
+        )
+        if let data = try? JSONEncoder().encode(snapshot) { defaults.set(data, forKey: key) }
     }
     private func restore() {
         let state = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(State.self, from: $0) }
@@ -143,5 +225,14 @@ final class PlaybackQueueStore: ObservableObject {
         entries = preservesCollectionOrder ? saved : deduplicated(saved, preserving: selected)
         index = selected.flatMap { current in entries.firstIndex(where: { $0.id == current.id }) } ?? 0
         autoplay = state?.autoplay ?? true
+        if let currentID = current?.video.id, state?.savedTrackID == currentID {
+            savedTrackID = currentID
+            savedPosition = (state?.savedPosition).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? 0
+            savedDuration = (state?.savedDuration).flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0
+        } else {
+            savedTrackID = current?.video.id
+            savedPosition = 0
+            savedDuration = 0
+        }
     }
 }

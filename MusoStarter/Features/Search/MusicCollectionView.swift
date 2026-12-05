@@ -4,6 +4,7 @@ struct MusicCollectionView: View {
     let collection: MusicCollection
     @ObservedObject var player: AVPlayerService
     @ObservedObject var library: LibraryStore
+    @ObservedObject var downloads: DownloadManager
     let loadTracks: (MusicCollection) async throws -> [MusicVideo]
     @State private var tracks: [MusicVideo] = []
     @State private var isLoading = true
@@ -38,12 +39,17 @@ struct MusicCollectionView: View {
                             Button { player.playCollection(tracks, startingAt: index) } label: {
                                 HStack(spacing: 12) {
                                     Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 28)
-                                    MusicVideoRow(video: video)
+                                    MusicVideoRow(
+                                        video: video,
+                                        localArtworkURL: downloads.localArtworkURL(for: video.id),
+                                        isDownloaded: downloads.isDownloaded(video.id)
+                                    )
                                 }.contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityHint("Plays this track, followed by the remaining tracks in order.")
-                            TrackDetailsMenu(video: video, player: player, library: library)
+                            DownloadActionButton(video: video, downloads: downloads)
+                            TrackDetailsMenu(video: video, player: player, library: library, downloads: downloads)
                         }
                     }
                 } header: { Text("\(tracks.count) tracks") }

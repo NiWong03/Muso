@@ -6,6 +6,8 @@ struct SearchView: View {
     @ObservedObject var auth: GoogleAuthStore
     @ObservedObject var history: ListeningHistoryStore
     @ObservedObject var library: LibraryStore
+    @ObservedObject var appearance: AppearanceStore
+    @ObservedObject var downloads: DownloadManager
     @State private var operation: Task<Void, Never>?
     @State private var showsSettings = false
     @State private var queueNotice: String?
@@ -30,7 +32,7 @@ struct SearchView: View {
                         case .collection(let collection):
                             HStack(spacing: 0) {
                                 NavigationLink {
-                                    MusicCollectionView(collection: collection, player: player, library: library, loadTracks: viewModel.tracks)
+                                    MusicCollectionView(collection: collection, player: player, library: library, downloads: downloads, loadTracks: viewModel.tracks)
                                 } label: {
                                     HStack(spacing: 12) {
                                         MusicArtwork(url: collection.thumbnailURL).frame(width: 48, height: 48)
@@ -46,7 +48,12 @@ struct SearchView: View {
                             .disabled(busy)
                         case .track(let video):
                             HStack(spacing: 0) {
-                                MusicVideoRow(video: video, compact: true)
+                                MusicVideoRow(
+                                    video: video,
+                                    compact: true,
+                                    localArtworkURL: downloads.localArtworkURL(for: video.id),
+                                    isDownloaded: downloads.isDownloaded(video.id)
+                                )
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .contentShape(Rectangle())
                                     .gesture(LongPressGesture(minimumDuration: 0.45).exclusively(before: TapGesture()).onEnded { action in
@@ -61,8 +68,9 @@ struct SearchView: View {
                                     .accessibilityAction(named: "Add to end") { enqueue(video) }
                                     .accessibilityAction(named: "Play next") { enqueue(video, next: true) }
                                     .accessibilityHint("Tap to play. Hold to add to the end of the queue.")
+                                DownloadActionButton(video: video, downloads: downloads)
                                 AddToPlaylistMenu(library: library, track: video, minimal: true)
-                                TrackDetailsMenu(video: video, player: player, library: library)
+                                TrackDetailsMenu(video: video, player: player, library: library, downloads: downloads)
                             }
                             .disabled(busy)
                         }
@@ -82,11 +90,12 @@ struct SearchView: View {
                 }
             }
             .padding()
+            .background(Color(.systemBackground))
             .sensoryFeedback(.success, trigger: queueNotice)
             .navigationTitle("Search Music")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button { showsSettings = true } label: { Label("Account", systemImage: "gearshape") } }
-            .sheet(isPresented: $showsSettings) { SettingsView(auth: auth, history: history) }
+            .sheet(isPresented: $showsSettings) { SettingsView(auth: auth, history: history, appearance: appearance, downloads: downloads, trackResume: player.trackResumeStore) }
             .onDisappear { operation?.cancel() }
         }
     }
@@ -197,7 +206,7 @@ private struct SearchInputView: View {
                 }
                 .overlay {
                     RoundedRectangle(cornerRadius: 22)
-                        .strokeBorder(isFocused ? HomePalette.coral : Color.primary.opacity(0.08), lineWidth: isFocused ? 2 : 1)
+                        .strokeBorder(isFocused ? HomePalette.coral : Color(.separator), lineWidth: isFocused ? 2 : 1)
                         .allowsHitTesting(false)
                 }
                 .contentShape(RoundedRectangle(cornerRadius: 22))

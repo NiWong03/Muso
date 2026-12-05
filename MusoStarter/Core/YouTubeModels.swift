@@ -50,6 +50,13 @@ extension String {
 protocol YouTubeServing {
     func video(for input: String) async throws -> MusicVideo
     func playableTrack(for video: MusicVideo) async throws -> PlayableTrack
+    func downloadableAudioSource(for video: MusicVideo) async throws -> DownloadableAudioSource
+}
+
+extension YouTubeServing {
+    func downloadableAudioSource(for video: MusicVideo) async throws -> DownloadableAudioSource {
+        throw DownloadError.noDownloadableStream
+    }
 }
 
 enum YouTubeServiceError: LocalizedError {

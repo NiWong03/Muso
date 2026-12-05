@@ -16,14 +16,14 @@ struct EmptyMusicSection: View {
             HStack(spacing: 14) {
                 Image(systemName: icon)
                     .font(.title2)
-                    .foregroundStyle(HomePalette.ink)
+                    .foregroundStyle(HomePalette.artworkBase)
                     .frame(width: 48, height: 48)
-                    .background(HomePalette.mustard.opacity(0.75))
+                    .background(HomePalette.mustard.opacity(0.85))
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 Text(subtitle).font(.subheadline).foregroundStyle(HomePalette.muted).fixedSize(horizontal: false, vertical: true)
             }
             .padding(16)
-            .background(.white.opacity(0.72))
+            .background(HomePalette.surface)
             .clipShape(RoundedRectangle(cornerRadius: 14))
         }
     }

@@ -46,6 +46,33 @@ final class YouTubeService: YouTubeServing {
         return playableTrack(video: video, url: stream.url)
     }
 
+    func downloadableAudioSource(for video: MusicVideo) async throws -> DownloadableAudioSource {
+        if let direct = try await InnerTubeAudioResolver.shared.downloadableAudioSource(forVideoID: video.id) {
+            return direct
+        }
+        try Task.checkCancellation()
+        do {
+            let youtube = YouTube(videoID: video.id, methods: [.local])
+            let streams = try await youtube.streams.filter { $0.isNativelyPlayable }
+            try Task.checkCancellation()
+            if let audioStream = streams.filterAudioOnly().highestAudioBitrateStream() {
+                guard DownloadPathSanitizer.validateHTTPS(audioStream.url) else { throw DownloadError.insecureURL }
+                return DownloadableAudioSource(url: audioStream.url, fileExtension: "m4a")
+            }
+            if let muxedStream = streams.filterVideoAndAudio().lowestResolutionStream() {
+                guard DownloadPathSanitizer.validateHTTPS(muxedStream.url) else { throw DownloadError.insecureURL }
+                return DownloadableAudioSource(url: muxedStream.url, fileExtension: "mp4")
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as DownloadError {
+            throw error
+        } catch {
+            // YouTubeKit's web client can fail signature decoding on iOS; surface a clear download error.
+        }
+        throw DownloadError.noDownloadableStream
+    }
+
     private func playableTrack(video: MusicVideo, url: URL) -> PlayableTrack {
         PlayableTrack(id: video.id, title: video.title, artist: video.channelTitle,
                       artworkURL: video.thumbnailURL, streamURL: url)
