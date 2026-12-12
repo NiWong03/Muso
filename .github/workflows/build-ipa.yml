@@ -1,0 +1,96 @@
+name: Build & Publish AltStore / SideStore IPA
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 1.0.1)"
+        required: true
+        default: "1.0.0"
+      release_notes:
+        description: "Release notes shown in AltStore Classic & SideStore"
+        required: false
+        default: "Latest Muso build for AltStore Classic & SideStore."
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest available Xcode
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: Determine release version & tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+            NOTES="Muso ${TAG} release for AltStore Classic & SideStore."
+          else
+            VERSION="${{ github.event.inputs.version }}"
+            VERSION="${VERSION#v}"
+            TAG="v${VERSION}"
+            NOTES="${{ github.event.inputs.release_notes }}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "notes=$NOTES" >> "$GITHUB_OUTPUT"
+
+      - name: Build unsigned Muso.ipa
+        run: sh scripts/build_unsigned_ipa.sh
+
+      - name: Upload Muso.ipa workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Muso-${{ steps.meta.outputs.tag }}
+          path: build/Muso.ipa
+
+      - name: Publish GitHub Release with Muso.ipa
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          NOTES="${{ steps.meta.outputs.notes }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/Muso.ipa --clobber
+          else
+            gh release create "$TAG" build/Muso.ipa \
+              --title "Muso $TAG" \
+              --notes "$NOTES"
+          fi
+
+      - name: Update altstore-source.json
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          NOTES="${{ steps.meta.outputs.notes }}"
+          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/Muso.ipa"
+          python3 scripts/update_altstore_source.py \
+            --version "$VERSION" \
+            --build-version "${{ github.run_number }}" \
+            --ipa build/Muso.ipa \
+            --download-url "$DOWNLOAD_URL" \
+            --notes "$NOTES"
+
+      - name: Commit updated altstore-source.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet altstore-source.json; then
+            git add altstore-source.json
+            git commit -m "Update altstore-source.json for Muso ${{ steps.meta.outputs.tag }}"
+            git push origin HEAD:${{ github.ref_name }} || true
+          fi

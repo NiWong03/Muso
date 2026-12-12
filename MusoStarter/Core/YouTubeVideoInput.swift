@@ -2,7 +2,7 @@ import Foundation
 
 /// Accepts only a single YouTube video, never arbitrary hosts or playlist IDs.
 enum YouTubeVideoInput {
-    static func videoID(from input: String) -> String? {
+    nonisolated static func videoID(from input: String) -> String? {
         let input = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if validID(input) { return input }
         let candidate = input.contains("://") ? input : "https://" + input
@@ -26,7 +26,76 @@ enum YouTubeVideoInput {
         return id
     }
 
-    private static func validID(_ value: String) -> Bool {
+    nonisolated private static func validID(_ value: String) -> Bool {
         value.utf8.count == 11 && value.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil
+    }
+}
+
+/// Upgrades low-resolution YouTube Music, YouTube, and SoundCloud cover artwork URLs to crisp high-resolution variants.
+enum ArtworkURLUpgrader {
+    /// Returns a high-resolution HTTPS artwork URL for Google/YouTube Music (`lh3.googleusercontent.com` / `yt3.ggpht.com`)
+    /// and SoundCloud (`sndcdn.com`) URLs. Leaves other URLs intact.
+    nonisolated static func highResolutionURL(for url: URL?) -> URL? {
+        guard let url else { return nil }
+        guard let host = url.host?.lowercased() else { return url }
+
+        // Upgrade Google / YouTube Music dynamic cover art (e.g. =w60-h60-l90-rj -> =w1080-h1080-l90-rj).
+        if host.hasSuffix("googleusercontent.com") || host.hasSuffix("ggpht.com") {
+            var raw = url.absoluteString
+            if raw.hasPrefix("http://") {
+                raw = "https://" + raw.dropFirst("http://".count)
+            }
+            let pattern = #"=(?:w\d+-h\d+|s\d+)[^/\s]*$"#
+            if raw.range(of: pattern, options: .regularExpression) != nil {
+                let upgraded = raw.replacingOccurrences(
+                    of: pattern,
+                    with: "=w1080-h1080-l90-rj",
+                    options: .regularExpression
+                )
+                return URL(string: upgraded) ?? url
+            }
+            return URL(string: raw) ?? url
+        }
+
+        // Upgrade SoundCloud small thumbnails to 500x500 (reliably served across all SoundCloud tracks).
+        if host.hasSuffix("sndcdn.com") {
+            var raw = url.absoluteString
+            if raw.hasPrefix("http://") {
+                raw = "https://" + raw.dropFirst("http://".count)
+            }
+            for token in ["-large.", "-t200x200.", "-t300x300.", "-small.", "-badge."] {
+                if raw.contains(token) {
+                    raw = raw.replacingOccurrences(of: token, with: "-t500x500.")
+                    break
+                }
+            }
+            return URL(string: raw) ?? url
+        }
+
+        return url
+    }
+
+    /// Returns ordered candidate URLs for YouTube `i.ytimg.com` thumbnails (maxres -> sd -> original)
+    /// so image loaders can fetch 1280x720 HD artwork with automatic fallback if maxresdefault returns 404.
+    nonisolated static func ytimgFallbackCandidates(for url: URL) -> [URL] {
+        guard let host = url.host?.lowercased(), host.hasSuffix("ytimg.com") else {
+            return [url]
+        }
+        let raw = url.absoluteString
+        let lowNames = ["default.jpg", "mqdefault.jpg", "hqdefault.jpg", "sddefault.jpg"]
+        guard let matched = lowNames.first(where: { raw.hasSuffix("/" + $0) }) else {
+            return [url]
+        }
+        let prefix = String(raw.dropLast(matched.count))
+        var candidates: [URL] = []
+        for variant in ["maxresdefault.jpg", "sddefault.jpg", "hqdefault.jpg"] {
+            if let candidate = URL(string: prefix + variant), !candidates.contains(candidate) {
+                candidates.append(candidate)
+            }
+        }
+        if !candidates.contains(url) {
+            candidates.append(url)
+        }
+        return candidates
     }
 }

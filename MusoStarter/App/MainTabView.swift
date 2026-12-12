@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import AppIntents
 
 struct MainTabView: View {
     enum Tab: Int, Hashable { case home, search, library }
@@ -8,7 +9,7 @@ struct MainTabView: View {
     @State private var showsPlayer = false
     @StateObject private var library = LibraryStore()
     @StateObject private var appearance = AppearanceStore()
-    @ObservedObject private var downloads = DownloadManager.shared
+    private let downloads = DownloadManager.shared
     @StateObject private var auth: GoogleAuthStore
     @StateObject private var history: ListeningHistoryStore
     @StateObject private var player: AVPlayerService
@@ -23,12 +24,16 @@ struct MainTabView: View {
         let youtubeService = YouTubeService(accessTokenProvider: accessTokenProvider)
         DownloadManager.shared.configureResolver(youtubeService)
         let provider = SDKMusicProvider(accessToken: accessTokenProvider)
-        let discovery = YouTubeDiscoveryService(provider: provider)
+        let discovery = YouTubeDiscoveryService(
+            provider: provider,
+            soundCloudRelated: { trackID in
+                try await SoundCloudService.shared.relatedTracks(for: trackID)
+            }
+        )
         let player = AVPlayerService(resolver: youtubeService)
         player.onPlayed = { [weak player] video in
             let dur = player?.duration ?? 0
             history.record(video, durationSeconds: dur > 15 ? dur : 180)
-            ScrobbleService.shared.scrobble(video)
         }
         player.localAudioLookup = { id in
             DownloadManager.shared.localAudioURL(for: id) ?? LocalAudioLibraryStore.shared.audioURL(for: id)
@@ -60,6 +65,9 @@ struct MainTabView: View {
                 searchService: YouTubeSearchService(provider: provider),
                 soundCloudSearch: { query in
                     try await SoundCloudService.shared.searchTracks(query: query)
+                },
+                soundCloudArtistSearch: { query in
+                    try await SoundCloudService.shared.searchArtists(query: query)
                 }
             )
         )
@@ -67,11 +75,11 @@ struct MainTabView: View {
 
     private func handleIncomingURL(_ url: URL) {
         guard url.scheme == "muso" else { return }
-        if url.host == "listen",
-           let code = url.pathComponents.dropFirst().first,
-           code.count == 4 {
-            ListenTogetherService.shared.joinRoom(code: code)
-            showsPlayer = true
+        if url.host == "liked" {
+            if MusoPlaybackHub.shared.playLikedSongs() {
+                selection = .library
+                showsPlayer = true
+            }
             return
         }
         if url.host == "downloads" {
@@ -93,12 +101,20 @@ struct MainTabView: View {
             return
         }
         guard url.host == "playlist",
-              let idString = url.pathComponents.dropFirst().first,
-              let id = UUID(uuidString: idString),
+              let idString = url.pathComponents.dropFirst().first else { return }
+        if idString == YouTubeSyncService.likedPlaylistIdentifier {
+            if MusoPlaybackHub.shared.playLikedSongs() {
+                selection = .library
+                showsPlayer = true
+            }
+            return
+        }
+        guard let id = UUID(uuidString: idString),
               let playlist = library.playlists.first(where: { $0.id == id }),
               !playlist.tracks.isEmpty else { return }
         selection = .library
         player.playVideos(playlist.tracks)
+        showsPlayer = true
     }
 
     private func switchTab(_ offset: Int) {
@@ -118,11 +134,7 @@ struct MainTabView: View {
                 history: history,
                 library: library,
                 appearance: appearance,
-                downloads: downloads,
-                searchResolver: { query in
-                    if let yt = (try? await musicProvider.search(query))?.first { return yt }
-                    return (try? await SoundCloudService.shared.searchTracks(query: query, limit: 5))?.first
-                }
+                downloads: downloads
             )
                 .modifier(TabSwipeModifier(onSwipe: switchTab))
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(Tab.search)
@@ -136,6 +148,18 @@ struct MainTabView: View {
                 searchResolver: { query in
                     if let yt = (try? await musicProvider.search(query))?.first { return yt }
                     return (try? await SoundCloudService.shared.searchTracks(query: query, limit: 5))?.first
+                },
+                loadArtistProfile: { artist in
+                    if SoundCloudInput.isSoundCloudArtistID(artist.id) {
+                        return try await SoundCloudService.shared.artistProfile(for: artist)
+                    }
+                    return try await musicProvider.artistProfile(for: artist)
+                },
+                loadCollectionTracks: { collection in
+                    if SoundCloudInput.isSoundCloudCollectionID(collection.id) {
+                        return try await SoundCloudService.shared.collectionTracks(for: collection)
+                    }
+                    return try await musicProvider.tracks(in: collection)
                 }
             )
                 .modifier(TabSwipeModifier(onSwipe: switchTab))
@@ -169,28 +193,15 @@ struct MainTabView: View {
                     let yt = (try? await musicProvider.search(query)) ?? []
                     if !yt.isEmpty { return yt }
                     return (try? await SoundCloudService.shared.searchTracks(query: query, limit: 15)) ?? []
+                },
+                loadArtistProfile: { [musicProvider] artist in
+                    if SoundCloudInput.isSoundCloudArtistID(artist.id) {
+                        return try await SoundCloudService.shared.artistProfile(for: artist)
+                    }
+                    return try await musicProvider.artistProfile(for: artist)
                 }
             )
             MusoPlaybackHub.shared.onOpenPlayerRequested = { showsPlayer = true }
-            ListenTogetherService.shared.onReceiveSync = { packet in
-                guard let activePlayer = MusoPlaybackHub.shared.player else { return }
-                let latency = max(0, Date().timeIntervalSince(packet.sentAt))
-                let targetTime = packet.elapsedTime + (packet.isPlaying ? latency : 0)
-                if activePlayer.queueStore.current?.video.id != packet.video.id {
-                    activePlayer.playVideo(packet.video)
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(900))
-                        if targetTime > 1 { activePlayer.seek(to: targetTime) }
-                        if !packet.isPlaying { activePlayer.pause() }
-                    }
-                } else {
-                    if abs(activePlayer.elapsedTime - targetTime) > 2.5 {
-                        activePlayer.seek(to: targetTime)
-                    }
-                    if packet.isPlaying && !activePlayer.isPlaying { activePlayer.play() }
-                    else if !packet.isPlaying && activePlayer.isPlaying { activePlayer.pause() }
-                }
-            }
         }
         .onOpenURL(perform: handleIncomingURL)
         .task { await auth.restore() }
@@ -200,10 +211,19 @@ struct MainTabView: View {
             library.switchAccount(userID)
             player.switchAccount(userID)
             YouTubeSyncService.shared.switchAccount(userID)
+            FollowedArtistsStore.shared.switchAccount(userID)
             ContentFilterAndRecsStore.shared.switchAccount(userID)
+            MusoAppShortcuts.updateAppShortcutParameters()
             home.resetPersonalization()
             search.reset()
-            await home.load(signedIn: userID != nil, recent: history.recent)
+            let recapSeeds = history.recommendationSeeds()
+            await home.load(
+                signedIn: userID != nil,
+                recent: recapSeeds.recentSongs,
+                statsSeeds: recapSeeds.topSongs,
+                likedSeeds: YouTubeSyncService.shared.likedTracks,
+                topArtists: recapSeeds.topArtists
+            )
             MusoPlaybackHub.shared.notifyStateChanged()
             if !home.liked.isEmpty {
                 YouTubeSyncService.shared.seedLikedVideos(home.liked)

@@ -36,13 +36,8 @@ final class AppearanceStore: ObservableObject {
         }
     }
 
-    @Published var liquidGlassEnabled: Bool {
-        didSet { defaults.set(liquidGlassEnabled, forKey: Self.liquidGlassKey) }
-    }
-
-    @Published var pureBlackDarkMode: Bool {
-        didSet { defaults.set(pureBlackDarkMode, forKey: Self.pureBlackKey) }
-    }
+    let liquidGlassEnabled: Bool = true
+    let pureBlackDarkMode: Bool = false
 
     @Published var dynamicPlayerBackground: Bool {
         didSet { defaults.set(dynamicPlayerBackground, forKey: Self.dynamicBackgroundKey) }
@@ -50,8 +45,6 @@ final class AppearanceStore: ObservableObject {
 
     private let defaults: UserDefaults
     private static let modeKey = "muso.appearance.mode"
-    private static let liquidGlassKey = "muso.appearance.liquidGlass"
-    private static let pureBlackKey = "muso.appearance.pureBlack"
     private static let dynamicBackgroundKey = "muso.appearance.dynamicPlayerBackground"
 
     init(defaults: UserDefaults = .standard) {
@@ -62,8 +55,6 @@ final class AppearanceStore: ObservableObject {
         } else {
             self.mode = .system
         }
-        self.liquidGlassEnabled = defaults.object(forKey: Self.liquidGlassKey) as? Bool ?? true
-        self.pureBlackDarkMode = defaults.object(forKey: Self.pureBlackKey) as? Bool ?? false
         self.dynamicPlayerBackground = defaults.object(forKey: Self.dynamicBackgroundKey) as? Bool ?? true
         Task { @MainActor [weak self] in
             self?.applyToWindows()

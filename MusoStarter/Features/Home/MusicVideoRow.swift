@@ -9,7 +9,7 @@ struct MusicVideoRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            MusicArtwork(url: video.thumbnailURL, localURL: localArtworkURL)
+            MusicArtwork(url: video.thumbnailURL, localURL: localArtworkURL, maxPixelSize: compact ? 160 : 200)
                 .frame(width: compact ? 48 : 60, height: compact ? 48 : 60)
 
             VStack(alignment: .leading, spacing: 4) {
@@ -47,8 +47,20 @@ struct MusicVideoRow: View {
     }
 }
 
-/// Shared artist presentation keeps saved copies and active screens in sync.
+/// Shared artist presentation keeps saved copies and active screens in sync without subscribing rows whose artist is already known.
 struct ArtistName: View {
+    let video: MusicVideo
+
+    var body: some View {
+        if VideoArtistResolver.needsArtist(video) {
+            ResolvingArtistName(video: video)
+        } else {
+            Text(video.channelTitle)
+        }
+    }
+}
+
+private struct ResolvingArtistName: View {
     let video: MusicVideo
     @ObservedObject private var metadata = VideoArtistResolver.shared
 

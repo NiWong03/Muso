@@ -14,7 +14,7 @@ struct MusicCollectionView: View {
     var body: some View {
         List {
             HStack(spacing: 16) {
-                MusicArtwork(url: collection.thumbnailURL).frame(width: 96, height: 96)
+                MusicArtwork(url: collection.thumbnailURL, maxPixelSize: 512).frame(width: 96, height: 96)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(collection.title).font(.title2.bold())
                     Text(collection.kind.rawValue).font(.subheadline).foregroundStyle(.secondary)
@@ -30,20 +30,40 @@ struct MusicCollectionView: View {
                 ContentUnavailableView("No playable tracks", systemImage: "music.note.list",
                                        description: Text("This collection may be private or unavailable."))
             } else {
-                HStack(spacing: 12) {
-                    Menu { PlaylistQueueActions(player: player, tracks: tracks) } label: {
-                        Label("Queue", systemImage: "text.append")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
+                VStack(spacing: 8) {
+                    HStack(spacing: 10) {
+                        Button {
+                            player.playCollection(tracks, startingAt: 0, albumID: collection.kind == .album ? collection.id : nil)
+                        } label: {
+                            Label("Play", systemImage: "play.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
 
-                    Button {
-                        downloads.downloadAll(tracks)
-                    } label: {
-                        Label("Download All", systemImage: "arrow.down.circle")
-                            .frame(maxWidth: .infinity)
+                        Button {
+                            player.playCollectionShuffled(tracks, albumID: collection.kind == .album ? collection.id : nil)
+                        } label: {
+                            Label("Shuffle", systemImage: "shuffle")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    .buttonStyle(.bordered)
+
+                    HStack(spacing: 10) {
+                        Menu { PlaylistQueueActions(player: player, tracks: tracks) } label: {
+                            Label("Queue", systemImage: "text.append")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+
+                        Button {
+                            downloads.downloadAll(tracks)
+                        } label: {
+                            Label("Download All", systemImage: "arrow.down.circle")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                    }
                 }
                 .listRowSeparator(.hidden)
                 Section {

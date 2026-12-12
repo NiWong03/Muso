@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 struct SettingsView: View {
@@ -9,7 +10,12 @@ struct SettingsView: View {
     @ObservedObject var trackResume: TrackResumeStore
     @ObservedObject var audioPreferences: AudioPreferencesStore = AudioPreferencesStore.shared
     @ObservedObject var audioEffects: AudioEffectsStore = AudioEffectsStore.shared
+    @ObservedObject var networkQuality: NetworkQualityMonitor = NetworkQualityMonitor.shared
     @State private var showsSoundEffects = false
+    @State private var cacheSizeText = "Calculating…"
+    @State private var isClearingCache = false
+    @State private var showsClearCacheConfirm = false
+    @State private var cacheNotice: String?
 
     var body: some View {
         NavigationStack {
@@ -21,8 +27,6 @@ struct SettingsView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    Toggle("Liquid Glass controls", isOn: $appearance.liquidGlassEnabled)
-                    Toggle("Pure Black dark mode", isOn: $appearance.pureBlackDarkMode)
                     Toggle("Dynamic artwork player background", isOn: $appearance.dynamicPlayerBackground)
                     NavigationLink {
                         PlayerCustomizationSettingsView()
@@ -44,12 +48,14 @@ struct SettingsView: View {
                         }
                     }
 
-                    Picker("Streaming quality", selection: $audioPreferences.streamingQuality) {
-                        ForEach(AudioQualityPreference.allCases) { quality in
-                            Text(quality.title).tag(quality)
+                    Picker("Streaming quality", selection: $audioPreferences.streamingQualityMode) {
+                        ForEach(StreamingQualityMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
                         }
                     }
-                    Text(audioPreferences.streamingQuality.detail)
+                    Text(audioPreferences.streamingQualityMode == .auto
+                         ? "Adapts automatically to your connection and speed (\(networkQuality.statusSummary))."
+                         : audioPreferences.streamingQualityMode.detail)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
 
@@ -81,7 +87,20 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
 
                     Toggle("Download over Wi-Fi only", isOn: $audioPreferences.wifiOnlyDownloads)
-                    Toggle("Auto-download liked songs", isOn: $audioPreferences.autoDownloadLikedSongs)
+                    Toggle("Auto-download liked songs", isOn: Binding(
+                        get: { audioPreferences.autoDownloadLikedSongs },
+                        set: { enabled in
+                            audioPreferences.autoDownloadLikedSongs = enabled
+                            if enabled {
+                                let downloadable = YouTubeSyncService.shared.likedTracks.filter {
+                                    !LocalAudioLibraryStore.shared.isLocalTrackID($0.id)
+                                }
+                                if !downloadable.isEmpty {
+                                    downloads.downloadAll(downloadable)
+                                }
+                            }
+                        }
+                    ))
                     LabeledContent("Downloaded songs", value: "\(downloads.tracks.count)")
                     LabeledContent("Storage used", value: downloads.formattedStorageSize)
                     Text("Downloaded audio files are stored locally on this device and excluded from iCloud backup.")
@@ -92,6 +111,22 @@ struct SettingsView: View {
                             downloads.deleteAllDownloads()
                         }
                     }
+                }
+
+                Section("Storage & cache") {
+                    LabeledContent("Cache size", value: cacheSizeText)
+                    Button("Delete cache", role: .destructive) {
+                        showsClearCacheConfirm = true
+                    }
+                    .disabled(isClearingCache)
+                    if let cacheNotice {
+                        Text(cacheNotice)
+                            .font(.footnote)
+                            .foregroundStyle(HomePalette.coral)
+                    }
+                    Text("Clears cached artwork, online lyrics cache, temporary files, and network caches. Your playlists, Liked Songs, followed artists, and offline downloads are not affected.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("Playback resume") {
@@ -162,11 +197,6 @@ struct SettingsView: View {
                     } label: {
                         Label("Blocked Songs & Artists", systemImage: "hand.raised")
                     }
-                    NavigationLink {
-                        ScrobblingSettingsView()
-                    } label: {
-                        Label("Last.fm & ListenBrainz Scrobbling", systemImage: "dot.radiowaves.left.and.right")
-                    }
                 }
 
                 Section("Lyrics") {
@@ -192,8 +222,30 @@ struct SettingsView: View {
             .sheet(isPresented: $showsSoundEffects) {
                 SoundEffectsView(effects: audioEffects, trackLoudnessDB: nil)
             }
+            .confirmationDialog(
+                "Delete Cache?",
+                isPresented: $showsClearCacheConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Delete Cache", role: .destructive) {
+                    Task {
+                        isClearingCache = true
+                        let freed = await AppCacheManager.clearAllCaches()
+                        cacheSizeText = await AppCacheManager.formattedCacheSize()
+                        let freedLabel = ByteCountFormatter.string(fromByteCount: freed, countStyle: .file)
+                        cacheNotice = freed > 0 ? "Deleted \(freedLabel) of cached data." : "Cache cleared."
+                        isClearingCache = false
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Clears cached artwork, online lyrics cache, temporary files, and network caches. Offline downloads, playlists, and settings are kept.")
+            }
         }
         .onAppear { appearance.applyToWindows() }
+        .task {
+            cacheSizeText = await AppCacheManager.formattedCacheSize()
+        }
     }
 
     private var audioEffectsSummary: String {
@@ -203,5 +255,72 @@ struct SettingsView: View {
         if audioEffects.volumeBoostDB > 0.1 { active.append("Boost") }
         if audioEffects.spatialAudioEnabled { active.append("Spatial") }
         return active.isEmpty ? "Off" : active.joined(separator: " · ")
+    }
+}
+
+/// Measures and safely clears Muso's ephemeral caches without touching playlists, likes, followed artists, or offline downloads.
+@MainActor
+private enum AppCacheManager {
+    static func totalCacheBytes() async -> Int64 {
+        let artworkURLCacheBytes = ArtworkImageCache.shared.currentDiskUsageBytes
+        let sharedURLCacheBytes = Int64(URLCache.shared.currentDiskUsage)
+        let lyricsURL = LyricsDiskCache.defaultURL
+
+        let diskExtras = await Task.detached(priority: .utility) { () -> Int64 in
+            let fm = FileManager.default
+            var total: Int64 = 0
+            if let lyricsURL,
+               let attrs = try? fm.attributesOfItem(atPath: lyricsURL.path),
+               let size = (attrs[.size] as? NSNumber)?.int64Value {
+                total += size
+            }
+            let tmpDir = fm.temporaryDirectory
+            if let items = try? fm.contentsOfDirectory(at: tmpDir, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles]) {
+                for item in items where Self.isMusoTempFile(item) {
+                    if let size = try? item.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                        total += Int64(size)
+                    }
+                }
+            }
+            return total
+        }.value
+
+        return artworkURLCacheBytes + sharedURLCacheBytes + diskExtras
+    }
+
+    static func formattedCacheSize() async -> String {
+        let bytes = await totalCacheBytes()
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    static func clearAllCaches() async -> Int64 {
+        let before = await totalCacheBytes()
+        ArtworkImageCache.shared.clearAllCaches()
+        URLCache.shared.removeAllCachedResponses()
+        ArtworkColorExtractor.clearCache()
+        NativeLyricsService.shared.clearCache()
+        VideoArtistResolver.shared.clearCache()
+        await SoundCloudService.shared.clearCaches()
+
+        await Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            let tmpDir = fm.temporaryDirectory
+            if let items = try? fm.contentsOfDirectory(at: tmpDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                for item in items where Self.isMusoTempFile(item) {
+                    try? fm.removeItem(at: item)
+                }
+            }
+        }.value
+
+        return before
+    }
+
+    nonisolated private static func isMusoTempFile(_ url: URL) -> Bool {
+        let name = url.lastPathComponent
+        let ext = url.pathExtension.lowercased()
+        return name == "Muso-Library-Backup.json"
+            || name.hasPrefix("muso-hls-")
+            || ext == "m3u8"
+            || ext == "csv"
     }
 }

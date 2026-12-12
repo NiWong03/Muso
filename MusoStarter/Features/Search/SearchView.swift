@@ -9,10 +9,9 @@ struct SearchView: View {
     @ObservedObject var library: LibraryStore
     @ObservedObject var appearance: AppearanceStore
     @ObservedObject var downloads: DownloadManager
-    var searchResolver: (String) async -> MusicVideo? = { _ in nil }
+    @ObservedObject private var followedArtists: FollowedArtistsStore = FollowedArtistsStore.shared
     @State private var operation: Task<Void, Never>?
     @State private var showsSettings = false
-    @State private var showsRecognition = false
     @State private var queueNotice: String?
 
     var body: some View {
@@ -33,6 +32,28 @@ struct SearchView: View {
                         operation = Task { await viewModel.search() }
                     }
                 }
+                if viewModel.hasSearched {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(SearchViewModel.ResultFilter.allCases) { filter in
+                                let selected = viewModel.filter == filter
+                                Button {
+                                    withAnimation(.snappy(duration: 0.18)) {
+                                        viewModel.filter = filter
+                                    }
+                                } label: {
+                                    Text(filter.rawValue)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(selected ? .white : .primary)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(selected ? HomePalette.coral : Color(.secondarySystemBackground), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
                 if busy { ProgressView(viewModel.isLoading ? "Searching…" : "Preparing audio…") }
                 if let error = viewModel.errorMessage ?? player.errorMessage {
                     Text(error).font(.footnote).foregroundStyle(.red)
@@ -42,30 +63,60 @@ struct SearchView: View {
                     Label("Ranked using your listening and playlists", systemImage: "person.crop.circle.badge.checkmark")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                let displayedResults = viewModel.filteredRankedResults
                 List {
-                    ForEach(viewModel.rankedResults) { result in
+                    ForEach(displayedResults) { result in
                         switch result {
                         case .artist(let artist):
-                            NavigationLink {
-                                ArtistDetailView(
-                                    artist: artist,
-                                    player: player,
-                                    library: library,
-                                    downloads: downloads,
-                                    loadProfile: viewModel.artistProfile,
-                                    loadCollectionTracks: viewModel.tracks
-                                )
-                            } label: {
-                                HStack(spacing: 12) {
-                                    MusicArtwork(url: artist.thumbnailURL, symbol: "person.fill")
-                                        .frame(width: 48, height: 48)
-                                        .clipShape(Circle())
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(artist.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                        Text(artist.subtitle.isEmpty ? "Artist" : "Artist · \(artist.subtitle)")
-                                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            let isFollowing = followedArtists.isFollowed(artist.id)
+                            HStack(spacing: 10) {
+                                NavigationLink {
+                                    ArtistDetailView(
+                                        artist: artist,
+                                        player: player,
+                                        library: library,
+                                        downloads: downloads,
+                                        loadProfile: viewModel.artistProfile,
+                                        loadCollectionTracks: viewModel.tracks
+                                    )
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        MusicArtwork(url: artist.thumbnailURL, symbol: "person.fill", maxPixelSize: 160)
+                                            .frame(width: 48, height: 48)
+                                            .clipShape(Circle())
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack(spacing: 6) {
+                                                Text(artist.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                                if SoundCloudInput.isSoundCloudArtistID(artist.id) {
+                                                    Text("SC")
+                                                        .font(.caption2.bold())
+                                                        .foregroundStyle(.white)
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 1)
+                                                        .background(Color.orange, in: Capsule())
+                                                }
+                                            }
+                                            Text(artist.subtitle.isEmpty ? "Artist & Channel" : artist.subtitle)
+                                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        }
                                     }
                                 }
+                                Button {
+                                    MusoHaptics.trigger()
+                                    followedArtists.toggleFollow(artist)
+                                } label: {
+                                    Text(isFollowing ? "Following" : "Follow")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(isFollowing ? HomePalette.coral : .white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            isFollowing ? HomePalette.coral.opacity(0.14) : HomePalette.coral,
+                                            in: Capsule()
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(isFollowing ? "Unfollow \(artist.name)" : "Follow \(artist.name)")
                             }
                             .disabled(busy)
                         case .collection(let collection):
@@ -74,7 +125,7 @@ struct SearchView: View {
                                     MusicCollectionView(collection: collection, player: player, library: library, downloads: downloads, loadTracks: viewModel.tracks)
                                 } label: {
                                     HStack(spacing: 12) {
-                                        MusicArtwork(url: collection.thumbnailURL).frame(width: 48, height: 48)
+                                        MusicArtwork(url: collection.thumbnailURL, maxPixelSize: 160).frame(width: 48, height: 48)
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(collection.title).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
                                             Text(collection.kind.rawValue + (collection.subtitle.isEmpty ? "" : " · " + collection.subtitle))
@@ -122,10 +173,10 @@ struct SearchView: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .overlay {
-                    if viewModel.results.isEmpty && viewModel.collections.isEmpty && viewModel.artists.isEmpty && !busy && viewModel.errorMessage == nil {
+                    if displayedResults.isEmpty && !busy && viewModel.errorMessage == nil {
                         ContentUnavailableView(viewModel.hasSearched ? "No Results" : "Find Your Music",
                                                systemImage: "magnifyingglass",
-                                               description: Text("Search YouTube for songs, artists, albums, or paste a video link."))
+                                               description: Text("Search YouTube & SoundCloud for songs, artists, channels, albums, or paste a link."))
                     }
                 }
             }
@@ -135,22 +186,11 @@ struct SearchView: View {
             .navigationTitle("Search Music")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { showsRecognition = true } label: {
-                        Label("Identify Song", systemImage: "shazam.logo.fill")
-                    }
-                    .accessibilityLabel("Identify nearby song with Shazam")
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showsSettings = true } label: { Label("Account", systemImage: "gearshape") }
                 }
             }
             .sheet(isPresented: $showsSettings) { SettingsView(auth: auth, history: history, appearance: appearance, downloads: downloads, trackResume: player.trackResumeStore) }
-            .sheet(isPresented: $showsRecognition) {
-                SongRecognitionView(player: player, library: library, searchResolver: searchResolver)
-                    .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
-            }
             .onDisappear { operation?.cancel() }
         }
     }

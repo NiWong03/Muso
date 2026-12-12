@@ -19,43 +19,171 @@ struct BackupPlaylist: Identifiable, Codable, Equatable, Sendable {
     let name: String
     let tracks: [MusicVideo]
     let createdAt: Date
+    let autoDownload: Bool
 
-    nonisolated init(id: UUID = UUID(), name: String, tracks: [MusicVideo] = [], createdAt: Date = Date()) {
+    nonisolated init(
+        id: UUID = UUID(),
+        name: String,
+        tracks: [MusicVideo] = [],
+        createdAt: Date = Date(),
+        autoDownload: Bool = false
+    ) {
         self.id = id
         self.name = name
         self.tracks = tracks
         self.createdAt = createdAt
+        self.autoDownload = autoDownload
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, tracks, createdAt, autoDownload
+    }
+
+    nonisolated init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.name = try c.decode(String.self, forKey: .name)
+        self.tracks = try c.decodeIfPresent([MusicVideo].self, forKey: .tracks) ?? []
+        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        self.autoDownload = try c.decodeIfPresent(Bool.self, forKey: .autoDownload) ?? false
     }
 }
 
-/// Full library backup container (.musobackup JSON).
+struct BackupFollowedArtist: Identifiable, Codable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let subtitle: String
+    let thumbnailURL: URL?
+    let followedAt: Date
+
+    nonisolated init(
+        id: String,
+        name: String,
+        subtitle: String = "",
+        thumbnailURL: URL? = nil,
+        followedAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.subtitle = subtitle
+        self.thumbnailURL = thumbnailURL
+        self.followedAt = followedAt
+    }
+}
+
+struct BackupAudioSettings: Codable, Equatable, Sendable {
+    let streamingQualityMode: String?
+    let downloadQuality: String?
+    let wifiOnlyDownloads: Bool?
+    let autoDownloadLikedSongs: Bool?
+    let crossfadeSeconds: Int?
+    let mixWithOtherAudio: Bool?
+    let playbackRate: Float?
+    let varispeedEnabled: Bool?
+    let eqEnabled: Bool?
+    let selectedPresetID: String?
+    let bandGainsDB: [Double]?
+    let loudnessNormalizationEnabled: Bool?
+    let volumeBoostDB: Double?
+    let spatialAudioEnabled: Bool?
+
+    nonisolated init(
+        streamingQualityMode: String? = nil,
+        downloadQuality: String? = nil,
+        wifiOnlyDownloads: Bool? = nil,
+        autoDownloadLikedSongs: Bool? = nil,
+        crossfadeSeconds: Int? = nil,
+        mixWithOtherAudio: Bool? = nil,
+        playbackRate: Float? = nil,
+        varispeedEnabled: Bool? = nil,
+        eqEnabled: Bool? = nil,
+        selectedPresetID: String? = nil,
+        bandGainsDB: [Double]? = nil,
+        loudnessNormalizationEnabled: Bool? = nil,
+        volumeBoostDB: Double? = nil,
+        spatialAudioEnabled: Bool? = nil
+    ) {
+        self.streamingQualityMode = streamingQualityMode
+        self.downloadQuality = downloadQuality
+        self.wifiOnlyDownloads = wifiOnlyDownloads
+        self.autoDownloadLikedSongs = autoDownloadLikedSongs
+        self.crossfadeSeconds = crossfadeSeconds
+        self.mixWithOtherAudio = mixWithOtherAudio
+        self.playbackRate = playbackRate
+        self.varispeedEnabled = varispeedEnabled
+        self.eqEnabled = eqEnabled
+        self.selectedPresetID = selectedPresetID
+        self.bandGainsDB = bandGainsDB
+        self.loudnessNormalizationEnabled = loudnessNormalizationEnabled
+        self.volumeBoostDB = volumeBoostDB
+        self.spatialAudioEnabled = spatialAudioEnabled
+    }
+}
+
+/// Full library backup container (.json) for transferring playlists, likes, followed artists, history, and settings between devices.
 struct MusoLibraryBackup: Codable, Equatable, Sendable {
-    nonisolated static let currentVersion = 1
+    nonisolated static let currentVersion = 2
 
     let version: Int
     let exportedAt: Date
     let playlists: [BackupPlaylist]
+    let likedTracks: [MusicVideo]
+    let followedArtists: [BackupFollowedArtist]
+    let recentTracks: [MusicVideo]
+    let savedTrackIDs: [String]
     let playEvents: [PlayEvent]
     let blockedTrackIDs: [String]
     let blockedArtists: [String]
     let customLyrics: [String: String]
+    let audioSettings: BackupAudioSettings?
 
     nonisolated init(
         version: Int = currentVersion,
         exportedAt: Date = Date(),
         playlists: [BackupPlaylist],
+        likedTracks: [MusicVideo] = [],
+        followedArtists: [BackupFollowedArtist] = [],
+        recentTracks: [MusicVideo] = [],
+        savedTrackIDs: [String] = [],
         playEvents: [PlayEvent] = [],
         blockedTrackIDs: [String] = [],
         blockedArtists: [String] = [],
-        customLyrics: [String: String] = [:]
+        customLyrics: [String: String] = [:],
+        audioSettings: BackupAudioSettings? = nil
     ) {
         self.version = version
         self.exportedAt = exportedAt
         self.playlists = playlists
+        self.likedTracks = likedTracks
+        self.followedArtists = followedArtists
+        self.recentTracks = recentTracks
+        self.savedTrackIDs = savedTrackIDs
         self.playEvents = playEvents
         self.blockedTrackIDs = blockedTrackIDs
         self.blockedArtists = blockedArtists
         self.customLyrics = customLyrics
+        self.audioSettings = audioSettings
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version, exportedAt, playlists, likedTracks, followedArtists, recentTracks, savedTrackIDs
+        case playEvents, blockedTrackIDs, blockedArtists, customLyrics, audioSettings
+    }
+
+    nonisolated init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        self.exportedAt = try c.decodeIfPresent(Date.self, forKey: .exportedAt) ?? Date()
+        self.playlists = try c.decodeIfPresent([BackupPlaylist].self, forKey: .playlists) ?? []
+        self.likedTracks = try c.decodeIfPresent([MusicVideo].self, forKey: .likedTracks) ?? []
+        self.followedArtists = try c.decodeIfPresent([BackupFollowedArtist].self, forKey: .followedArtists) ?? []
+        self.recentTracks = try c.decodeIfPresent([MusicVideo].self, forKey: .recentTracks) ?? []
+        self.savedTrackIDs = try c.decodeIfPresent([String].self, forKey: .savedTrackIDs) ?? []
+        self.playEvents = try c.decodeIfPresent([PlayEvent].self, forKey: .playEvents) ?? []
+        self.blockedTrackIDs = try c.decodeIfPresent([String].self, forKey: .blockedTrackIDs) ?? []
+        self.blockedArtists = try c.decodeIfPresent([String].self, forKey: .blockedArtists) ?? []
+        self.customLyrics = try c.decodeIfPresent([String: String].self, forKey: .customLyrics) ?? [:]
+        self.audioSettings = try c.decodeIfPresent(BackupAudioSettings.self, forKey: .audioSettings)
     }
 }
 

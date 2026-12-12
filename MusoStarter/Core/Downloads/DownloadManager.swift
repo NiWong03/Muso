@@ -7,7 +7,9 @@ final class DownloadManager: ObservableObject {
     static let backgroundSessionIdentifier = "niwong.MusoStarter.downloads"
     static let shared = DownloadManager()
 
-    @Published private(set) var tracks: [DownloadedTrack] = []
+    @Published private(set) var tracks: [DownloadedTrack] = [] {
+        didSet { rebuildIndexes() }
+    }
     @Published private(set) var states: [String: DownloadState] = [:]
     @Published private(set) var pendingVideos: [String: MusicVideo] = [:]
 
@@ -21,6 +23,9 @@ final class DownloadManager: ObservableObject {
     private var activeTasks: [String: URLSessionDownloadTask] = [:]
     private var pendingAudioInfo: [String: AudioStreamMetadata] = [:]
     private var backgroundCompletionHandlers: [String: () -> Void] = [:]
+    private var tracksByID: [String: DownloadedTrack] = [:]
+    private var artworkURLByID: [String: URL] = [:]
+    private var cachedTotalStorageBytes: Int64 = 0
     private let pathMonitor = NWPathMonitor()
     private var isOnExpensiveNetwork = false
 
@@ -44,6 +49,7 @@ final class DownloadManager: ObservableObject {
             self.states[track.id] = .downloaded
             self.pendingVideos.removeValue(forKey: track.id)
         }
+        rebuildIndexes()
         metadataStore.savePendingVideos(self.pendingVideos)
 
         let audioDir = metadataStore.audioDirectory
@@ -101,6 +107,22 @@ final class DownloadManager: ObservableObject {
         restoreInFlightTasks()
     }
 
+    private func rebuildIndexes() {
+        var byID: [String: DownloadedTrack] = Dictionary(minimumCapacity: tracks.count)
+        var artByID: [String: URL] = Dictionary(minimumCapacity: tracks.count)
+        var totalBytes: Int64 = 0
+        for track in tracks {
+            byID[track.id] = track
+            totalBytes += max(0, track.fileSizeBytes)
+            if let artURL = store.artworkURL(for: track) {
+                artByID[track.id] = artURL
+            }
+        }
+        tracksByID = byID
+        artworkURLByID = artByID
+        cachedTotalStorageBytes = totalBytes
+    }
+
     func configureResolver(_ resolver: YouTubeServing) {
         self.resolver = resolver
     }
@@ -112,7 +134,7 @@ final class DownloadManager: ObservableObject {
     }
 
     var totalStorageBytes: Int64 {
-        tracks.reduce(0) { $0 + max(0, $1.fileSizeBytes) }
+        cachedTotalStorageBytes
     }
 
     var formattedStorageSize: String {
@@ -120,18 +142,18 @@ final class DownloadManager: ObservableObject {
     }
 
     func state(for videoID: String) -> DownloadState {
-        if states[videoID] == nil, tracks.contains(where: { $0.id == videoID }) {
-            return .downloaded
+        if let state = states[videoID] {
+            return state
         }
-        return states[videoID] ?? .notDownloaded
+        return tracksByID[videoID] != nil ? .downloaded : .notDownloaded
     }
 
     func isDownloaded(_ videoID: String) -> Bool {
-        localAudioURL(for: videoID) != nil
+        tracksByID[videoID] != nil
     }
 
     func localAudioURL(for videoID: String) -> URL? {
-        guard let track = tracks.first(where: { $0.id == videoID }),
+        guard let track = tracksByID[videoID],
               let url = store.audioURL(for: track),
               FileManager.default.fileExists(atPath: url.path) else {
             return nil
@@ -140,7 +162,7 @@ final class DownloadManager: ObservableObject {
     }
 
     func localAudioInfo(for videoID: String) -> AudioStreamMetadata? {
-        guard let track = tracks.first(where: { $0.id == videoID }) else { return nil }
+        guard let track = tracksByID[videoID] else { return nil }
         if let info = track.audioInfo {
             return info.withOffline(true)
         }
@@ -149,8 +171,7 @@ final class DownloadManager: ObservableObject {
     }
 
     func localArtworkURL(for videoID: String) -> URL? {
-        guard let track = tracks.first(where: { $0.id == videoID }) else { return nil }
-        return store.artworkURL(for: track)
+        artworkURLByID[videoID]
     }
 
     func download(_ video: MusicVideo) {
@@ -195,7 +216,11 @@ final class DownloadManager: ObservableObject {
                 if let info = source.audioInfo {
                     self.pendingAudioInfo[safeID] = info.withOffline(true)
                 }
-                self.startBackgroundDownload(for: normalizedVideo, source: source)
+                if source.isHLS {
+                    try await self.downloadHLSSegments(for: normalizedVideo, source: source)
+                } else {
+                    self.startBackgroundDownload(for: normalizedVideo, source: source)
+                }
             } catch is CancellationError {
                 self.clearPending(videoID: safeID)
             } catch {
@@ -259,6 +284,127 @@ final class DownloadManager: ObservableObject {
         backgroundCompletionHandlers[identifier] = completionHandler
     }
 
+    /// Downloads and concatenates HLS audio segments (MP3 or fMP4/AAC with EXT-X-MAP) natively into a standalone offline file.
+    private func downloadHLSSegments(for video: MusicVideo, source: DownloadableAudioSource) async throws {
+        store.ensureDirectoriesExist()
+        states[video.id] = .downloading(progress: 0)
+        let wifiOnly = preferences.wifiOnlyDownloads
+        let session = artworkSession
+        let ua = source.userAgent
+
+        func fetchBytes(from url: URL) async throws -> Data {
+            guard DownloadPathSanitizer.validateHTTPS(url) else { throw DownloadError.insecureURL }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 30
+            req.allowsExpensiveNetworkAccess = !wifiOnly
+            req.allowsConstrainedNetworkAccess = !wifiOnly
+            if let ua, !ua.isEmpty {
+                req.setValue(ua, forHTTPHeaderField: "User-Agent")
+            }
+            if let host = url.host?.lowercased(), host.hasSuffix("sndcdn.com") || host.hasSuffix("soundcloud.com") {
+                req.setValue("https://soundcloud.com", forHTTPHeaderField: "Origin")
+                req.setValue("https://soundcloud.com/", forHTTPHeaderField: "Referer")
+            }
+            let (data, resp) = try await session.data(for: req)
+            try Task.checkCancellation()
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode), !data.isEmpty else {
+                throw DownloadError.noDownloadableStream
+            }
+            return data
+        }
+
+        var playlistURL = source.url
+        let initialData = try await fetchBytes(from: playlistURL)
+        guard var playlistText = String(data: initialData, encoding: .utf8) else {
+            throw DownloadError.noDownloadableStream
+        }
+
+        // Follow master playlist variant if needed.
+        if let variantURL = HLSPlaylistParser.parseVariantURL(fromMasterPlaylist: playlistText, baseURL: playlistURL) {
+            playlistURL = variantURL
+            let variantData = try await fetchBytes(from: variantURL)
+            guard let text = String(data: variantData, encoding: .utf8) else {
+                throw DownloadError.noDownloadableStream
+            }
+            playlistText = text
+        }
+
+        let upperManifest = playlistText.uppercased()
+        if upperManifest.contains("SKD://")
+            || upperManifest.contains("SAMPLE-AES")
+            || upperManifest.contains("METHOD=AES-128")
+            || upperManifest.contains("METHOD=CTR") {
+            throw DownloadError.noDownloadableStream
+        }
+
+        let parsed = HLSPlaylistParser.parseMediaSegments(fromPlaylist: playlistText, baseURL: playlistURL)
+        guard !parsed.segmentURLs.isEmpty else {
+            throw DownloadError.noDownloadableStream
+        }
+
+        var orderedURLs: [URL] = []
+        if let initMap = parsed.initMapURL {
+            orderedURLs.append(initMap)
+        }
+        orderedURLs.append(contentsOf: parsed.segmentURLs)
+
+        var ext = DownloadPathSanitizer.sanitizedExtension(source.fileExtension)
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("muso-hls-\(UUID().uuidString).tmp")
+        FileManager.default.createFile(atPath: tempURL.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let handle = try FileHandle(forWritingTo: tempURL)
+        var totalBytes: Int64 = 0
+        let maxBytes: Int64 = 250 * 1024 * 1024
+        do {
+            for (index, segURL) in orderedURLs.enumerated() {
+                try Task.checkCancellation()
+                let chunk = try await fetchBytes(from: segURL)
+                // If an HLS AAC stream delivers raw ADTS frames without an fMP4 EXT-X-MAP init segment,
+                // save as .aac so AVPlayer recognizes the container cleanly offline.
+                if index == 0, parsed.initMapURL == nil, ext == "m4a", chunk.count >= 3 {
+                    let b0 = chunk[chunk.startIndex]
+                    let b1 = chunk[chunk.startIndex + 1]
+                    let b2 = chunk[chunk.startIndex + 2]
+                    let isADTS = (b0 == 0xFF && (b1 & 0xF0) == 0xF0)
+                    let isID3 = (b0 == 0x49 && b1 == 0x44 && b2 == 0x33)
+                    if isADTS || isID3 {
+                        ext = "aac"
+                    }
+                }
+                totalBytes += Int64(chunk.count)
+                guard totalBytes <= maxBytes else {
+                    throw DownloadError.fileWriteFailed
+                }
+                try handle.write(contentsOf: chunk)
+                let progress = Double(index + 1) / Double(orderedURLs.count)
+                handleProgress(videoID: video.id, progress: progress)
+            }
+            try handle.close()
+        } catch {
+            try? handle.close()
+            throw error
+        }
+
+        guard totalBytes > 0 else { throw DownloadError.fileWriteFailed }
+        let fileName = "\(video.id).\(ext)"
+        let destination = store.audioDirectory.appendingPathComponent(fileName)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+        }
+        try FileManager.default.moveItem(at: tempURL, to: destination)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var mutableDest = destination
+        try? mutableDest.setResourceValues(values)
+
+        handleDownloadFinished(
+            videoID: video.id,
+            audioFileName: fileName,
+            fileSizeBytes: totalBytes
+        )
+    }
+
     private func startBackgroundDownload(for video: MusicVideo, source: DownloadableAudioSource) {
         store.ensureDirectoriesExist()
         var request = URLRequest(url: source.url)
@@ -268,6 +414,10 @@ final class DownloadManager: ObservableObject {
         request.allowsConstrainedNetworkAccess = !wifiOnly
         if let userAgent = source.userAgent, !userAgent.isEmpty {
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        }
+        if let host = source.url.host?.lowercased(), host.hasSuffix("sndcdn.com") || host.hasSuffix("soundcloud.com") {
+            request.setValue("https://soundcloud.com", forHTTPHeaderField: "Origin")
+            request.setValue("https://soundcloud.com/", forHTTPHeaderField: "Referer")
         }
         let ext = DownloadPathSanitizer.sanitizedExtension(source.fileExtension)
         let task = downloadSession.downloadTask(with: request)
@@ -305,7 +455,12 @@ final class DownloadManager: ObservableObject {
 
     private func handleProgress(videoID: String, progress: Double) {
         guard activeTasks[videoID] != nil || pendingVideos[videoID] != nil else { return }
-        states[videoID] = .downloading(progress: min(max(progress, 0), 1))
+        let clamped = min(max(progress, 0), 1)
+        if case .downloading(let previous) = states[videoID],
+           clamped > 0 && clamped < 1 && abs(clamped - previous) < 0.02 {
+            return
+        }
+        states[videoID] = .downloading(progress: clamped)
     }
 
     private func handleDownloadFinished(
@@ -316,7 +471,7 @@ final class DownloadManager: ObservableObject {
         activeTasks.removeValue(forKey: videoID)
         let audioInfo = pendingAudioInfo.removeValue(forKey: videoID)
         let video = pendingVideos.removeValue(forKey: videoID)
-            ?? tracks.first(where: { $0.id == videoID })?.video
+            ?? tracksByID[videoID]?.video
             ?? MusicVideo(id: videoID, title: "Downloaded Track", channelTitle: "YouTube", thumbnailURL: nil)
         store.savePendingVideos(pendingVideos)
 
@@ -383,28 +538,33 @@ final class DownloadManager: ObservableObject {
     }
 
     private func cacheArtwork(from url: URL, for videoID: String) async {
-        guard DownloadPathSanitizer.validateHTTPS(url) else { return }
-        do {
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 15
-            let (data, response) = try await artworkSession.data(for: request)
-            guard let http = response as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode),
-                  !data.isEmpty, data.count <= 5_000_000 else { return }
-            guard let artworkFileName = store.saveArtworkData(data, for: videoID),
-                  let index = tracks.firstIndex(where: { $0.id == videoID }) else { return }
-            let existing = tracks[index]
-            tracks[index] = DownloadedTrack(
-                video: existing.video,
-                audioFileName: existing.audioFileName,
-                artworkFileName: artworkFileName,
-                fileSizeBytes: existing.fileSizeBytes,
-                downloadedAt: existing.downloadedAt,
-                audioInfo: existing.audioInfo
-            )
-            store.saveTracks(tracks)
-        } catch {
-            // Artwork cache is optional; audio download remains valid offline.
+        let upgraded = ArtworkURLUpgrader.highResolutionURL(for: url) ?? url
+        let candidates = ArtworkURLUpgrader.ytimgFallbackCandidates(for: upgraded)
+        for candidate in candidates {
+            guard DownloadPathSanitizer.validateHTTPS(candidate) else { continue }
+            do {
+                var request = URLRequest(url: candidate)
+                request.timeoutInterval = 15
+                let (data, response) = try await artworkSession.data(for: request)
+                guard let http = response as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode),
+                      !data.isEmpty, data.count <= 8_000_000 else { continue }
+                guard let artworkFileName = store.saveArtworkData(data, for: videoID),
+                      let index = tracks.firstIndex(where: { $0.id == videoID }) else { return }
+                let existing = tracks[index]
+                tracks[index] = DownloadedTrack(
+                    video: existing.video,
+                    audioFileName: existing.audioFileName,
+                    artworkFileName: artworkFileName,
+                    fileSizeBytes: existing.fileSizeBytes,
+                    downloadedAt: existing.downloadedAt,
+                    audioInfo: existing.audioInfo
+                )
+                store.saveTracks(tracks)
+                return
+            } catch {
+                // Try next lower-resolution candidate if HD variant fails.
+            }
         }
     }
 

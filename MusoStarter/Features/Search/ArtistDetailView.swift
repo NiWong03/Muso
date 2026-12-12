@@ -15,9 +15,23 @@ struct ArtistDetailView: View {
     @State private var attempt = 0
     @State private var expandsBio = false
     @ObservedObject private var filterStore = ContentFilterAndRecsStore.shared
+    @ObservedObject private var followedArtists = FollowedArtistsStore.shared
 
     private var isArtistBlocked: Bool {
         filterStore.blockedArtists.contains(ContentFilterAndRecsStore.normalizeArtist(profile?.name ?? artist.name))
+    }
+
+    private var isFollowed: Bool {
+        followedArtists.isFollowed(artist.id)
+    }
+
+    private var currentSummary: ArtistSummary {
+        ArtistSummary(
+            id: artist.id,
+            name: profile?.name ?? artist.name,
+            subtitle: (profile?.subscribers.isEmpty == false ? profile?.subscribers : artist.subtitle) ?? "",
+            thumbnailURL: profile?.thumbnailURL ?? artist.thumbnailURL
+        )
     }
 
     var body: some View {
@@ -53,7 +67,7 @@ struct ArtistDetailView: View {
                     if !profile.topSongs.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack {
-                                Text("Top Songs").font(.title3.bold())
+                                Text("Top Songs (\(profile.topSongs.count))").font(.title3.bold())
                                 Spacer()
                                 Button("Download All") {
                                     downloads.downloadAll(profile.topSongs)
@@ -62,8 +76,8 @@ struct ArtistDetailView: View {
                             }
                             .padding(.horizontal, 20)
 
-                            VStack(spacing: 4) {
-                                ForEach(Array(profile.topSongs.prefix(15).enumerated()), id: \.element.id) { idx, video in
+                            LazyVStack(spacing: 4) {
+                                ForEach(Array(profile.topSongs.enumerated()), id: \.element.id) { idx, video in
                                     HStack(spacing: 8) {
                                         Button {
                                             player.playVideos(profile.topSongs, startAt: idx)
@@ -72,7 +86,7 @@ struct ArtistDetailView: View {
                                                 Text("\(idx + 1)")
                                                     .font(.caption.monospacedDigit())
                                                     .foregroundStyle(.secondary)
-                                                    .frame(width: 22)
+                                                    .frame(width: 24)
                                                 MusicVideoRow(
                                                     video: video,
                                                     compact: true,
@@ -190,7 +204,7 @@ struct ArtistDetailView: View {
 
     private var headerSection: some View {
         VStack(spacing: 14) {
-            MusicArtwork(url: profile?.thumbnailURL ?? artist.thumbnailURL, symbol: "person.fill")
+            MusicArtwork(url: profile?.thumbnailURL ?? artist.thumbnailURL, symbol: "person.fill", maxPixelSize: 720)
                 .frame(width: 144, height: 144)
                 .clipShape(Circle())
                 .shadow(color: .black.opacity(0.2), radius: 12, y: 6)
@@ -207,14 +221,30 @@ struct ArtistDetailView: View {
                 }
             }
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Button {
+                    MusoHaptics.trigger()
+                    followedArtists.toggleFollow(currentSummary)
+                } label: {
+                    Label(isFollowed ? "Following" : "Follow", systemImage: isFollowed ? "checkmark.circle.fill" : "plus.circle.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(isFollowed ? Color.secondary : HomePalette.coral)
+
                 if let songs = profile?.topSongs, !songs.isEmpty {
                     Button {
                         player.playVideos(songs)
                     } label: {
-                        Label("Play Top", systemImage: "play.fill")
+                        Label("Play", systemImage: "play.fill")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        player.playVideosShuffled(songs)
+                    } label: {
+                        Label("Shuffle", systemImage: "shuffle")
+                    }
+                    .buttonStyle(.bordered)
 
                     Button {
                         if let seed = songs.first {
@@ -234,9 +264,10 @@ struct ArtistDetailView: View {
                         filterStore.blockArtist(target)
                     }
                 } label: {
-                    Label(isArtistBlocked ? "Unblock" : "Block", systemImage: isArtistBlocked ? "hand.raised.slash" : "hand.raised")
+                    Image(systemName: isArtistBlocked ? "hand.raised.slash" : "hand.raised")
                 }
                 .buttonStyle(.bordered)
+                .accessibilityLabel(isArtistBlocked ? "Unblock artist" : "Block artist")
             }
         }
         .frame(maxWidth: .infinity)

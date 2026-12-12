@@ -4,7 +4,6 @@ import YouTubeSDK
 @MainActor
 final class SDKMusicProvider: YouTubeMusicProviding {
     private let music = YouTubeMusicClient()
-    private let charts = YouTubeChartsClient()
     private let accessToken: () async throws -> String?
 
     init(accessToken: @escaping () async throws -> String? = { nil }) {
@@ -69,11 +68,20 @@ final class SDKMusicProvider: YouTubeMusicProviding {
     }
 
     func trending() async throws -> [MusicVideo] {
-        let items = try await charts.getTopSongs(country: Locale.current.region?.identifier ?? "US")
-        try Task.checkCancellation()
-        return try await VideoArtistResolver.shared.resolveMissing(Array(unique(items.map {
-            MusicVideo(id: $0.id, title: $0.title, channelTitle: $0.subtitle, thumbnailURL: $0.thumbnailURL)
-        }).prefix(30)))
+        // Use public YouTube Music InnerTube charts/explore endpoints instead of charts.youtube.com
+        // (WEB_MUSIC_ANALYTICS returns 403/400 without privileged YouTube Analytics credentials).
+        for browseID in ["FEmusic_charts", "FEmusic_explore"] {
+            if let data = try? await request("browse", body: ["browseId": browseID]),
+               let raw = try? MusicResponseParser.videos(from: data) {
+                let parsed = unique(raw)
+                if !parsed.isEmpty {
+                    try Task.checkCancellation()
+                    return try await VideoArtistResolver.shared.resolveMissing(Array(parsed.prefix(30)))
+                }
+            }
+        }
+        let fallback = try await search("top songs")
+        return Array(fallback.prefix(30))
     }
 
     func likedMusic() async throws -> [MusicVideo] {

@@ -9,14 +9,14 @@ struct SystemIntegrationsView: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("Siri App Shortcuts", value: "Ready")
+                SiriTipView(intent: PlayLibraryPlaylistIntent())
                 ShortcutsLink()
                 Button("Refresh Siri Phrases") {
                     MusoAppShortcuts.updateAppShortcutParameters()
                     shortcutsRefreshed = true
                 }
                 if shortcutsRefreshed {
-                    Text("Siri voice phrases refreshed.")
+                    Text("Siri voice phrases refreshed for your current playlists.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -24,18 +24,20 @@ struct SystemIntegrationsView: View {
                     Text("Voice commands you can say:")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
+                    Text("• \"Hey Siri, play [Playlist Name] playlist in Muso\"")
+                    Text("• \"Hey Siri, play playlist [Playlist Name] in Muso\"")
+                    Text("• \"Hey Siri, start [Playlist Name] in Muso\"")
+                    Text("• \"Hey Siri, play my liked songs in Muso\"")
                     Text("• \"Hey Siri, play a song in Muso\"")
                     Text("• \"Hey Siri, play my downloads in Muso\"")
-                    Text("• \"Hey Siri, pause Muso\"")
-                    Text("• \"Hey Siri, next song in Muso\"")
-                    Text("• \"Hey Siri, shuffle Muso\"")
+                    Text("• \"Hey Siri, skip song in Muso\"")
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             } header: {
                 Text("Siri & Shortcuts")
             } footer: {
-                Text("Uses native iOS App Shortcuts so Siri works immediately without requiring a paid SiriKit entitlement. Enable Siri in Xcode Signing & Capabilities if you also want legacy SiriKit media requests.")
+                Text("Uses native iOS App Shortcuts so Siri works on any Apple ID without a paid SiriKit entitlement. Open the Shortcuts app (via the button above) once after installing to confirm Muso's shortcuts are indexed.")
             }
 
             Section {
@@ -55,7 +57,7 @@ struct SystemIntegrationsView: View {
 
             Section {
                 Label("CarPlay Audio Ready", systemImage: "car.fill")
-                Text("Includes Recent, Playlists, Offline Downloads, and Now Playing CarPlay templates (`CarPlaySceneDelegate`). Enable the Apple Developer CarPlay Audio entitlement in Xcode Signing & Capabilities to run on a CarPlay head unit or CarPlay Simulator.")
+                Text("Includes Playlists (with per-song tracklists & Liked Songs), Songs, Following Artists, Offline Downloads, and Now Playing CarPlay templates. Enable Apple's CarPlay Audio entitlement in Xcode Signing & Capabilities to run on a CarPlay head unit or CarPlay Simulator.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             } header: {

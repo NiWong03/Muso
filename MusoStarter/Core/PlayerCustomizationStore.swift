@@ -23,12 +23,12 @@ enum PlayerActionItem: String, CaseIterable, Identifiable, Codable, Sendable {
     case like
     case playlist
     case download
+    case share
     case lyrics
     case equalizer
     case speed
     case sleepTimer
     case queues
-    case listenTogether
     case airPlay
 
     var id: String { rawValue }
@@ -38,12 +38,12 @@ enum PlayerActionItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .like: return "Like"
         case .playlist: return "Add to Playlist"
         case .download: return "Download"
+        case .share: return "Share Link"
         case .lyrics: return "Lyrics"
         case .equalizer: return "Equalizer & Sound"
         case .speed: return "Speed & Pitch"
         case .sleepTimer: return "Sleep Timer"
         case .queues: return "Saved Queues"
-        case .listenTogether: return "Listen Together"
         case .airPlay: return "AirPlay Output"
         }
     }
@@ -53,12 +53,12 @@ enum PlayerActionItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .like: return "heart"
         case .playlist: return "text.badge.plus"
         case .download: return "arrow.down.circle"
+        case .share: return "square.and.arrow.up"
         case .lyrics: return "text.quote"
         case .equalizer: return "slider.vertical.3"
         case .speed: return "gauge.with.needle"
         case .sleepTimer: return "moon"
         case .queues: return "rectangle.stack"
-        case .listenTogether: return "person.2.wave.2"
         case .airPlay: return "airplayaudio"
         }
     }

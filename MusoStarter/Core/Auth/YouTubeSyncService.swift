@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import AppIntents
 
 /// Two-way YouTube Music library synchronization via the official YouTube Data API v3 over HTTPS.
 @MainActor
@@ -7,12 +8,16 @@ final class YouTubeSyncService: ObservableObject {
     static let shared = YouTubeSyncService()
 
     @Published private(set) var likedVideoIDs: Set<String> = []
+    @Published private(set) var likedTracks: [MusicVideo] = []
     @Published private(set) var isSyncing = false
     @Published var lastStatusMessage: String?
 
     private let defaults: UserDefaults
     private var accountID: String?
     private var likedKey: String { "muso.likedVideoIDs.\(accountID ?? "guest")" }
+    private var likedTracksKey: String { "muso.likedTracks.\(accountID ?? "guest")" }
+    nonisolated private static let activeAccountKey = "muso.liked.activeAccount"
+    nonisolated static let likedPlaylistIdentifier = "liked-songs"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -21,15 +26,26 @@ final class YouTubeSyncService: ObservableObject {
 
     func switchAccount(_ userID: String?) {
         accountID = userID
+        defaults.set(userID, forKey: Self.activeAccountKey)
         restore()
     }
 
     func seedLikedVideos(_ videos: [MusicVideo]) {
         guard !videos.isEmpty else { return }
-        let ids = Set(videos.map(\.id))
-        if likedVideoIDs != ids {
-            likedVideoIDs = ids
+        var changed = false
+        var existingIDs = Set(likedTracks.map(\.id))
+        for video in videos {
+            if likedVideoIDs.insert(video.id).inserted {
+                changed = true
+            }
+            if existingIDs.insert(video.id).inserted {
+                likedTracks.append(video)
+                changed = true
+            }
+        }
+        if changed {
             persist()
+            MusoPlaybackHub.shared.notifyStateChanged()
         }
     }
 
@@ -37,33 +53,58 @@ final class YouTubeSyncService: ObservableObject {
         likedVideoIDs.contains(videoID)
     }
 
-    /// Toggles Like status locally and syncs to YouTube via `videos/rate` when signed in with write scope.
-    func toggleLike(video: MusicVideo, auth: GoogleAuthStore) async {
+    /// Toggles Like status in the Liked Songs playlist locally and syncs to YouTube via `videos/rate` when signed in with write scope.
+    func toggleLike(video: MusicVideo, auth: GoogleAuthStore?) async {
         let shouldLike = !likedVideoIDs.contains(video.id)
         if shouldLike {
             likedVideoIDs.insert(video.id)
+            likedTracks.removeAll { $0.id == video.id }
+            likedTracks.insert(video, at: 0)
+            if AudioPreferencesStore.shared.autoDownloadLikedSongs,
+               !LocalAudioLibraryStore.shared.isLocalTrackID(video.id) {
+                DownloadManager.shared.download(video)
+            }
         } else {
             likedVideoIDs.remove(video.id)
+            likedTracks.removeAll { $0.id == video.id }
         }
         persist()
+        MusoPlaybackHub.shared.notifyStateChanged()
 
-        guard auth.isSignedIn,
+        guard let auth,
+              auth.isSignedIn,
               !video.id.hasPrefix("local_"),
               !SoundCloudInput.isSoundCloudID(video.id) else { return }
         if !auth.hasWriteScope {
-            let granted = await auth.requestWriteAccess()
-            guard granted else {
-                lastStatusMessage = "Liked locally. Grant YouTube write access in Account to sync."
-                return
-            }
+            lastStatusMessage = shouldLike
+                ? "Added to Liked Songs. Enable YouTube Write Sync in Account to sync to YouTube."
+                : "Removed from Liked Songs."
+            return
         }
         do {
             guard let token = try await auth.accessToken() else { return }
             try await Self.rateVideo(videoID: video.id, rating: shouldLike ? "like" : "none", accessToken: token)
-            lastStatusMessage = shouldLike ? "Liked on YouTube Music" : "Removed like from YouTube Music"
+            lastStatusMessage = shouldLike ? "Liked on Muso & YouTube Music" : "Removed like from Muso & YouTube Music"
         } catch {
-            lastStatusMessage = "Saved locally; YouTube sync failed: \(error.localizedDescription)"
+            lastStatusMessage = "Saved to Liked Songs locally; YouTube sync failed: \(error.localizedDescription)"
         }
+    }
+
+    func removeFromLiked(videoID: String, auth: GoogleAuthStore? = nil) async {
+        guard let existing = likedTracks.first(where: { $0.id == videoID }) else {
+            likedVideoIDs.remove(videoID)
+            persist()
+            MusoPlaybackHub.shared.notifyStateChanged()
+            return
+        }
+        await toggleLike(video: existing, auth: auth)
+    }
+
+    nonisolated static func likedTracksForCurrentAccount(defaults: UserDefaults = .standard) -> [MusicVideo] {
+        let userID = defaults.string(forKey: activeAccountKey)
+        let key = "muso.likedTracks.\(userID ?? "guest")"
+        guard let data = defaults.data(forKey: key) else { return [] }
+        return (try? JSONDecoder().decode([MusicVideo].self, from: data)) ?? []
     }
 
     /// Exports a local Muso playlist to the signed-in user's YouTube Music account as a private playlist.
@@ -123,12 +164,43 @@ final class YouTubeSyncService: ObservableObject {
         }
     }
 
+    @discardableResult
+    func mergeImportedLikes(_ tracks: [MusicVideo]) -> Int {
+        guard !tracks.isEmpty else { return 0 }
+        var existingIDs = Set(likedTracks.map(\.id))
+        var added = 0
+        for track in tracks where !track.id.isEmpty {
+            likedVideoIDs.insert(track.id)
+            if existingIDs.insert(track.id).inserted {
+                likedTracks.append(track)
+                added += 1
+            }
+        }
+        if added > 0 {
+            persist()
+            MusoPlaybackHub.shared.notifyStateChanged()
+        }
+        return added
+    }
+
     private func restore() {
-        likedVideoIDs = Set(defaults.stringArray(forKey: likedKey) ?? [])
+        let storedIDs = Set(defaults.stringArray(forKey: likedKey) ?? [])
+        if let data = defaults.data(forKey: likedTracksKey),
+           let storedTracks = try? JSONDecoder().decode([MusicVideo].self, from: data) {
+            likedTracks = storedTracks
+            likedVideoIDs = storedIDs.union(storedTracks.map(\.id))
+        } else {
+            likedTracks = []
+            likedVideoIDs = storedIDs
+        }
     }
 
     private func persist() {
         defaults.set(Array(likedVideoIDs), forKey: likedKey)
+        if let data = try? JSONEncoder().encode(likedTracks) {
+            defaults.set(data, forKey: likedTracksKey)
+        }
+        MusoAppShortcuts.updateAppShortcutParameters()
     }
 
     // MARK: - YouTube Data API v3 HTTPS Requests

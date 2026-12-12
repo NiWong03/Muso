@@ -11,6 +11,7 @@ struct LibraryTransferView: View {
 
     @State private var showsPlaylistImporter = false
     @State private var showsBackupImporter = false
+    @State private var preparedBackupURL: URL?
     @State private var isWorking = false
     @State private var progressText: String?
     @State private var statusMessage: String?
@@ -133,21 +134,43 @@ struct LibraryTransferView: View {
             }
 
             Section {
-                if let backupURL = buildBackupFile() {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Included in transfer:")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text("\(library.playlists.count) playlists · \(syncService.likedTracks.count) liked songs · \(FollowedArtistsStore.shared.artists.count) following · \(history.playEvents.count) plays")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Button {
+                    if let url = buildBackupFile() {
+                        preparedBackupURL = url
+                    } else {
+                        statusMessage = "Could not build backup file."
+                    }
+                } label: {
+                    Label("Prepare Full Device Transfer (.json)", systemImage: "externaldrive.badge.plus")
+                }
+                .disabled(isWorking)
+
+                if let backupURL = preparedBackupURL {
                     ShareLink(item: backupURL) {
-                        Label("Export Full Library Backup (.json)", systemImage: "externaldrive.badge.plus")
+                        Label("Share / Save Muso-Library-Backup.json", systemImage: "square.and.arrow.up")
+                            .foregroundStyle(HomePalette.coral)
                     }
                 }
+
                 Button {
                     showsBackupImporter = true
                 } label: {
-                    Label("Restore from Backup", systemImage: "arrow.clockwise.circle")
+                    Label("Import / Restore Backup (.json)", systemImage: "arrow.clockwise.circle")
                 }
                 .disabled(isWorking)
             } header: {
-                Text("Full Library Backup & Restore")
+                Text("Device-to-Device Backup & Restore")
             } footer: {
-                Text("Saves all playlists, listening history events, blocked items, and custom lyrics into a portable JSON backup file.")
+                Text("Transfers all playlists, songs, Liked Songs, followed artists, play history, blocked items, custom lyrics, and audio/EQ settings into one portable JSON file you can AirDrop or save to Files and import on another iPhone.")
             }
         }
         .navigationTitle("Import, Export & Sync")
@@ -222,18 +245,50 @@ struct LibraryTransferView: View {
     }
 
     private func buildBackupFile() -> URL? {
+        let prefs = AudioPreferencesStore.shared
+        let fx = AudioEffectsStore.shared
+        let audioSettings = BackupAudioSettings(
+            streamingQualityMode: prefs.streamingQualityMode.rawValue,
+            downloadQuality: prefs.downloadQuality.rawValue,
+            wifiOnlyDownloads: prefs.wifiOnlyDownloads,
+            autoDownloadLikedSongs: prefs.autoDownloadLikedSongs,
+            crossfadeSeconds: prefs.crossfadeDuration.rawValue,
+            mixWithOtherAudio: prefs.mixWithOtherAudio,
+            playbackRate: prefs.playbackRate,
+            varispeedEnabled: prefs.varispeedEnabled,
+            eqEnabled: fx.eqEnabled,
+            selectedPresetID: fx.selectedPresetID,
+            bandGainsDB: fx.bandGainsDB,
+            loudnessNormalizationEnabled: fx.loudnessNormalizationEnabled,
+            volumeBoostDB: fx.volumeBoostDB,
+            spatialAudioEnabled: fx.spatialAudioEnabled
+        )
         let backup = MusoLibraryBackup(
             playlists: library.playlists.map {
-                BackupPlaylist(id: $0.id, name: $0.name, tracks: $0.tracks, createdAt: $0.createdAt)
+                BackupPlaylist(id: $0.id, name: $0.name, tracks: $0.tracks, createdAt: $0.createdAt, autoDownload: $0.autoDownload)
             },
+            likedTracks: syncService.likedTracks,
+            followedArtists: FollowedArtistsStore.shared.artists.map {
+                BackupFollowedArtist(
+                    id: $0.id,
+                    name: $0.name,
+                    subtitle: $0.subtitle,
+                    thumbnailURL: $0.thumbnailURL,
+                    followedAt: $0.followedAt
+                )
+            },
+            recentTracks: history.recent,
+            savedTrackIDs: Array(library.savedTrackIDs),
             playEvents: history.playEvents,
             blockedTrackIDs: Array(ContentFilterAndRecsStore.shared.blockedTrackIDs),
             blockedArtists: Array(ContentFilterAndRecsStore.shared.blockedArtists),
-            customLyrics: LyricsPreferencesStore.shared.allCustomLyrics()
+            customLyrics: LyricsPreferencesStore.shared.allCustomLyrics(),
+            audioSettings: audioSettings
         )
         guard let data = try? PlaylistTransferService.encodeBackup(backup) else { return nil }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("Muso-Library-Backup.json")
         guard (try? data.write(to: file, options: .atomic)) != nil else { return nil }
+        statusMessage = "Backup ready — tap Share / Save to AirDrop or store in Files."
         return file
     }
 
@@ -246,13 +301,52 @@ struct LibraryTransferView: View {
             return
         }
         let converted = backup.playlists.map {
-            UserPlaylist(id: $0.id, name: $0.name, tracks: $0.tracks, createdAt: $0.createdAt)
+            UserPlaylist(id: $0.id, name: $0.name, tracks: $0.tracks, createdAt: $0.createdAt, autoDownload: $0.autoDownload)
         }
-        let added = library.mergeBackupPlaylists(converted)
+        let addedPlaylists = library.mergeBackupPlaylists(converted)
+        library.mergeImportedSavedTrackIDs(backup.savedTrackIDs)
+        let addedLikes = syncService.mergeImportedLikes(backup.likedTracks)
+        let addedArtists = FollowedArtistsStore.shared.mergeImportedArtists(
+            backup.followedArtists.map {
+                FollowedArtist(
+                    id: $0.id,
+                    name: $0.name,
+                    subtitle: $0.subtitle,
+                    thumbnailURL: $0.thumbnailURL,
+                    followedAt: $0.followedAt
+                )
+            }
+        )
+        history.mergeImportedRecent(backup.recentTracks)
         history.mergeImportedEvents(backup.playEvents)
         ContentFilterAndRecsStore.shared.importBlocked(trackIDs: backup.blockedTrackIDs, artists: backup.blockedArtists)
         LyricsPreferencesStore.shared.importCustomLyrics(backup.customLyrics)
-        statusMessage = "Restored \(added) new playlists, \(backup.playEvents.count) play log entries, and custom settings."
+        if let settings = backup.audioSettings {
+            let prefs = AudioPreferencesStore.shared
+            if let mode = settings.streamingQualityMode.flatMap(StreamingQualityMode.init(rawValue:)) {
+                prefs.streamingQualityMode = mode
+            }
+            if let dl = settings.downloadQuality.flatMap(AudioQualityPreference.init(rawValue:)) {
+                prefs.downloadQuality = dl
+            }
+            if let wifi = settings.wifiOnlyDownloads { prefs.wifiOnlyDownloads = wifi }
+            if let autoLike = settings.autoDownloadLikedSongs { prefs.autoDownloadLikedSongs = autoLike }
+            if let cf = settings.crossfadeSeconds.flatMap(CrossfadeDuration.init(rawValue:)) { prefs.crossfadeDuration = cf }
+            if let mix = settings.mixWithOtherAudio { prefs.mixWithOtherAudio = mix }
+            if let rate = settings.playbackRate { prefs.playbackRate = rate }
+            if let vari = settings.varispeedEnabled { prefs.varispeedEnabled = vari }
+
+            let fx = AudioEffectsStore.shared
+            if let eq = settings.eqEnabled { fx.eqEnabled = eq }
+            if let gains = settings.bandGainsDB, gains.count == EqualizerPreset.bandFrequenciesHz.count {
+                for (i, g) in gains.enumerated() { fx.setBandGain(g, at: i) }
+            }
+            if let presetID = settings.selectedPresetID { fx.selectedPresetID = presetID }
+            if let norm = settings.loudnessNormalizationEnabled { fx.loudnessNormalizationEnabled = norm }
+            if let boost = settings.volumeBoostDB { fx.volumeBoostDB = boost }
+            if let spatial = settings.spatialAudioEnabled { fx.spatialAudioEnabled = spatial }
+        }
+        statusMessage = "Restored \(addedPlaylists) playlists, \(addedLikes) liked songs, \(addedArtists) followed artists, \(backup.playEvents.count) play log entries, and settings."
     }
 
     private func exportTempFile(content: String, fileName: String) -> URL? {

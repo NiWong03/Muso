@@ -5,25 +5,57 @@ final class LyricsDiskCache {
     struct Entry: Codable { let key: LyricsQuery; let result: LyricsDocument; let savedAt: Date }
     private let url: URL?
     private var entries: [Entry]
+    private var entriesByKey: [LyricsQuery: Entry]
+    private static let ioQueue = DispatchQueue(label: "muso.lyrics.cache.io", qos: .utility)
+
     init(url: URL? = LyricsDiskCache.defaultURL) {
         self.url = url
-        entries = url.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []
+        let rawData: Data? = url.flatMap { target in
+            Self.ioQueue.sync { try? Data(contentsOf: target) }
+        }
+        let loaded = rawData.flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []
+        self.entries = loaded
+        var map: [LyricsQuery: Entry] = Dictionary(minimumCapacity: loaded.count)
+        for item in loaded where map[item.key] == nil {
+            map[item.key] = item
+        }
+        self.entriesByKey = map
     }
+
     nonisolated static var defaultURL: URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Muso/Lyrics-v1.json")
     }
-    func entry(for query: LyricsQuery) -> Entry? { entries.first { $0.key == query } }
+
+    func entry(for query: LyricsQuery) -> Entry? { entriesByKey[query] }
+
     func save(_ result: LyricsDocument, for query: LyricsQuery) {
         guard !result.staticText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let newEntry = Entry(key: query, result: result, savedAt: Date())
         entries.removeAll { $0.key == query }
-        entries.insert(Entry(key: query, result: result, savedAt: Date()), at: 0)
-        entries = Array(entries.prefix(200))
+        entries.insert(newEntry, at: 0)
+        if entries.count > 200 {
+            let dropped = entries.dropFirst(200)
+            for item in dropped { entriesByKey.removeValue(forKey: item.key) }
+            entries = Array(entries.prefix(200))
+        }
+        entriesByKey[query] = newEntry
+        guard let url, let encoded = try? JSONEncoder().encode(entries) else { return }
+        Self.ioQueue.async {
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try encoded.write(to: url, options: .atomic)
+            } catch { /* Keep the in-memory result if the device cannot persist it. */ }
+        }
+    }
+
+    func clear() {
+        entries.removeAll()
+        entriesByKey.removeAll()
         guard let url else { return }
-        do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(entries).write(to: url, options: .atomic)
-        } catch { /* Keep the in-memory result if the device cannot persist it. */ }
+        Self.ioQueue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 }
 
@@ -59,6 +91,10 @@ final class NativeLyricsService {
         ]
         self.cache = cache ?? LyricsDiskCache()
         self.preferences = preferences ?? .shared
+    }
+
+    func clearCache() {
+        cache.clear()
     }
 
     private func activeProviders() -> [any LyricsProvider] {

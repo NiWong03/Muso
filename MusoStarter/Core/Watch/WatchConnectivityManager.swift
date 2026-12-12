@@ -47,7 +47,10 @@ final class WatchConnectivityManager: NSObject, ObservableObject {
 
     func publishSnapshot() {
         #if canImport(WatchConnectivity)
-        guard let session, session.activationState == .activated else { return }
+        guard let session,
+              session.activationState == .activated,
+              session.isPaired,
+              session.isWatchAppInstalled else { return }
         let payload = buildPayload()
         try? session.updateApplicationContext(payload)
         if session.isReachable {
@@ -166,7 +169,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
             self.isPaired = paired
             self.isWatchAppInstalled = installed
             self.isReachable = reachable
-            if isActivated {
+            if isActivated && paired && installed {
                 self.publishSnapshot()
             }
         }

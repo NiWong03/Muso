@@ -138,37 +138,41 @@ struct DynamicArtworkBackground: View {
 }
 
 @MainActor
-private enum ArtworkColorExtractor {
+enum ArtworkColorExtractor {
     private struct RGB: Sendable {
         let r: Double
         let g: Double
         let b: Double
     }
 
+    private static var paletteCache: [String: (RGB, RGB)] = [:]
+
+    static func clearCache() {
+        paletteCache.removeAll()
+    }
+
     static func extractColors(localURL: URL?, remoteURL: URL?) async -> (primary: Color, secondary: Color)? {
-        let imageData: Data?
-        if let localURL, let localData = try? Data(contentsOf: localURL) {
-            imageData = localData
-        } else if let remoteURL, DownloadPathSanitizer.validateHTTPS(remoteURL) {
-            var request = URLRequest(url: remoteURL)
-            request.timeoutInterval = 10
-            if let (data, response) = try? await URLSession.shared.data(for: request),
-               let http = response as? HTTPURLResponse,
-               (200...299).contains(http.statusCode),
-               data.count <= 5_000_000 {
-                imageData = data
-            } else {
-                imageData = nil
-            }
-        } else {
-            imageData = nil
+        let cacheKey = (localURL?.path ?? "") + "|" + (remoteURL?.absoluteString ?? "")
+        if !cacheKey.isEmpty, let cached = paletteCache[cacheKey] {
+            return (
+                Color(red: cached.0.r, green: cached.0.g, blue: cached.0.b),
+                Color(red: cached.1.r, green: cached.1.g, blue: cached.1.b)
+            )
         }
 
-        guard let imageData else { return nil }
+        guard let imageData = await ArtworkImageCache.shared.fetchData(localURL: localURL, remoteURL: remoteURL) else {
+            return nil
+        }
         let sampled = await Task.detached(priority: .utility) {
             Self.samplePalette(from: imageData)
         }.value
         guard let sampled else { return nil }
+        if paletteCache.count > 120 {
+            paletteCache.removeAll(keepingCapacity: true)
+        }
+        if !cacheKey.isEmpty {
+            paletteCache[cacheKey] = sampled
+        }
         return (
             Color(red: sampled.0.r, green: sampled.0.g, blue: sampled.0.b),
             Color(red: sampled.1.r, green: sampled.1.g, blue: sampled.1.b)

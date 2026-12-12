@@ -140,11 +140,28 @@ final class AVPlayerService: PlayerService, ObservableObject {
             self.applyEffectiveVolume()
         }
 
-        self.preferences.$streamingQuality
+        self.preferences.$streamingQualityMode
             .dropFirst()
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.invalidatePreloadsAndReschedule()
+                    guard let self else { return }
+                    if let currentItem = self.player.currentItem, !self.isPlayingOffline {
+                        currentItem.preferredPeakBitRate = self.preferences.recommendedPeakBitRate
+                    }
+                    self.invalidatePreloadsAndReschedule()
+                }
+            }
+            .store(in: &cancellables)
+
+        NetworkQualityMonitor.shared.$effectiveStreamingQuality
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.preferences.streamingQualityMode == .auto else { return }
+                    if let currentItem = self.player.currentItem, !self.isPlayingOffline {
+                        currentItem.preferredPeakBitRate = self.preferences.recommendedPeakBitRate
+                    }
+                    self.invalidatePreloadsAndReschedule()
                 }
             }
             .store(in: &cancellables)
@@ -270,6 +287,20 @@ final class AVPlayerService: PlayerService, ObservableObject {
         loadCurrentAndPlay(resumeFromSession: false)
     }
 
+    /// Starts playing the list with shuffle turned on (and persisted) from a random starting track.
+    func playVideosShuffled(_ videos: [MusicVideo]) {
+        guard !videos.isEmpty else { return }
+        persistPlaybackSession(force: true)
+        resetCrossfadeState()
+        queueStore.replace(
+            videos.map { QueueEntry(video: $0) },
+            startAt: 0,
+            forceShuffle: true,
+            pickRandomStartWhenShuffling: true
+        )
+        loadCurrentAndPlay(resumeFromSession: false)
+    }
+
     func playStation(seed: MusicVideo) {
         queueStore.autoplay = true
         playVideos([seed])
@@ -280,6 +311,20 @@ final class AVPlayerService: PlayerService, ObservableObject {
         persistPlaybackSession(force: true)
         resetCrossfadeState()
         queueStore.replaceCollection(videos, startingAt: index, albumID: albumID)
+        loadCurrentAndPlay(resumeFromSession: false)
+    }
+
+    func playCollectionShuffled(_ videos: [MusicVideo], albumID: String? = nil) {
+        guard !videos.isEmpty else { return }
+        persistPlaybackSession(force: true)
+        resetCrossfadeState()
+        queueStore.replaceCollection(
+            videos,
+            startingAt: 0,
+            albumID: albumID,
+            forceShuffle: true,
+            pickRandomStartWhenShuffling: true
+        )
         loadCurrentAndPlay(resumeFromSession: false)
     }
 
@@ -600,7 +645,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
             return
         }
 
-        let requestedQuality = preferences.streamingQuality
+        let requestedQuality = preferences.effectiveStreamingQuality
         let preferHLS = forceHLS || !effectsStore.makeParameters(trackLoudnessDB: nil).isProcessingActive
 
         if !isRecovery,
@@ -660,14 +705,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
         let item = AVPlayerItem(asset: asset)
         item.audioTimePitchAlgorithm = preferences.varispeedEnabled ? .varispeed : .timeDomain
         if !track.streamURL.isFileURL {
-            switch preferences.streamingQuality {
-            case .low:
-                item.preferredPeakBitRate = 64_000
-            case .standard:
-                item.preferredPeakBitRate = 160_000
-            case .high:
-                item.preferredPeakBitRate = 0
-            }
+            item.preferredPeakBitRate = preferences.recommendedPeakBitRate
             if let forwardBufferSeconds {
                 item.preferredForwardBufferDuration = forwardBufferSeconds
             }
@@ -702,6 +740,10 @@ final class AVPlayerService: PlayerService, ObservableObject {
         return candidates
     }
 
+    private func effectivePreloadTTL(for trackID: String) -> TimeInterval {
+        SoundCloudInput.isSoundCloudID(trackID) ? min(preloadTTL, 4 * 60) : preloadTTL
+    }
+
     private func consumeValidPreload(
         for trackID: String,
         quality: AudioQualityPreference,
@@ -710,7 +752,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
         guard let cached = preloadedTracks.removeValue(forKey: trackID) else { return nil }
         guard cached.quality == quality,
               cached.preferHLS == preferHLS,
-              Date().timeIntervalSince(cached.resolvedAt) < preloadTTL else {
+              Date().timeIntervalSince(cached.resolvedAt) < effectivePreloadTTL(for: trackID) else {
             return nil
         }
         if let item = cached.warmItem, item.status == .failed {
@@ -731,7 +773,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
         let upcoming = upcomingOnlineEntries(limit: preloadLookaheadCount)
         let allowedIDs = Set(upcoming.map(\.video.id))
         let now = Date()
-        let requestedQuality = preferences.streamingQuality
+        let requestedQuality = preferences.effectiveStreamingQuality
         let preferHLS = !effectsStore.makeParameters(trackLoudnessDB: nil).isProcessingActive
 
         // Evict stale or out-of-window preloads to keep memory bounded.
@@ -739,7 +781,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
             allowedIDs.contains(id)
                 && entry.quality == requestedQuality
                 && entry.preferHLS == preferHLS
-                && now.timeIntervalSince(entry.resolvedAt) < preloadTTL
+                && now.timeIntervalSince(entry.resolvedAt) < effectivePreloadTTL(for: id)
         }
 
         // Ensure the top `preloadWarmItemCount` tracks already in cache have warm AVPlayerItems ready.
@@ -965,13 +1007,6 @@ final class AVPlayerService: PlayerService, ObservableObject {
                 }
                 self.persistPlaybackSession(force: true)
                 self.updateNowPlaying()
-                if ListenTogetherService.shared.role == .hosting, let entry = self.queueStore.current {
-                    ListenTogetherService.shared.broadcastPlayback(
-                        video: entry.video,
-                        isPlaying: self.isPlaying,
-                        elapsedTime: clamped
-                    )
-                }
             }
         }
     }
@@ -1026,6 +1061,11 @@ final class AVPlayerService: PlayerService, ObservableObject {
             }
             if elapsedTime > 3.0 {
                 streamRecoveryAttempts = 0
+                if !isPlayingOffline,
+                   let observed = player.currentItem?.accessLog()?.events.last?.observedBitrate,
+                   observed > 1_000 {
+                    NetworkQualityMonitor.shared.reportObservedBitrate(observed)
+                }
             }
         }
         updateCrossfadeIfNeeded()
@@ -1304,38 +1344,29 @@ final class AVPlayerService: PlayerService, ObservableObject {
                     updatedAt: Date()
                 )
             )
-            if ListenTogetherService.shared.role == .hosting, let entry = queueStore.current {
-                ListenTogetherService.shared.broadcastPlayback(
-                    video: entry.video,
-                    isPlaying: isPlaying,
-                    elapsedTime: elapsedTime
-                )
-            }
             MusoPlaybackHub.shared.notifyStateChanged()
         }
     }
 
     private func loadArtwork(for track: PlayableTrack, generation: UUID) {
-        if let localURL = localArtworkLookup?(track.id),
-           let image = UIImage(contentsOfFile: localURL.path) {
-            artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        let localURL = localArtworkLookup?(track.id)
+        let remoteURL = (track.artworkURL?.scheme?.lowercased() == "https") ? track.artworkURL : nil
+        guard localURL != nil || remoteURL != nil else { return }
+        if let key = ArtworkImageCache.cacheKey(localURL: localURL, remoteURL: remoteURL, maxPixelSize: 1080),
+           let cached = ArtworkImageCache.shared.cachedImage(forKey: key) {
+            artwork = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
             updateNowPlaying()
             return
         }
-        guard let url = track.artworkURL,
-              url.scheme?.lowercased() == "https" else { return }
         artworkTask = Task { [weak self] in
-            do {
-                var request = URLRequest(url: url)
-                request.timeoutInterval = 15
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard !Task.isCancelled, let self, self.loadID == generation,
-                      let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                      data.count <= 5_000_000,
-                      let image = UIImage(data: data) else { return }
-                self.artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-                self.updateNowPlaying()
-            } catch { /* Artwork is optional; audio continues. */ }
+            let image = await ArtworkImageCache.shared.image(
+                localURL: localURL,
+                remoteURL: remoteURL,
+                maxPixelSize: 1080
+            )
+            guard !Task.isCancelled, let self, self.loadID == generation, let image else { return }
+            self.artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            self.updateNowPlaying()
         }
     }
 }

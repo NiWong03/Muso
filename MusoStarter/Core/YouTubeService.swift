@@ -30,7 +30,7 @@ final class YouTubeService: YouTubeServing {
     }
 
     func playableTrack(for video: MusicVideo) async throws -> PlayableTrack {
-        let quality = await MainActor.run { AudioPreferencesStore.shared.streamingQuality }
+        let quality = await MainActor.run { AudioPreferencesStore.shared.effectiveStreamingQuality }
         return try await playableTrack(for: video, quality: quality)
     }
 

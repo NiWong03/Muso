@@ -18,26 +18,10 @@
 	</array>
 	<key>GIDClientID</key>
 	<string>$(GOOGLE_CLIENT_ID)</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Muso uses the microphone only when you tap Song Recognition to identify nearby music with ShazamKit.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>Muso uses headphone motion sensors when you enable Spatial Audio head tracking.</string>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>Muso uses your local network to connect nearby devices in a Listen Together room.</string>
 	<key>NSSiriUsageDescription</key>
 	<string>Muso uses Siri so you can play songs, playlists, and offline downloads by voice.</string>
-	<key>INIntentsSupported</key>
-	<array>
-		<string>INPlayMediaIntent</string>
-	</array>
-	<key>NSUserActivityTypes</key>
-	<array>
-		<string>INPlayMediaIntent</string>
-	</array>
-	<key>NSBonjourServices</key>
-	<array>
-		<string>_muso-listen._tcp</string>
-	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -52,7 +36,7 @@
 					<key>UISceneConfigurationName</key>
 					<string>CarPlayConfiguration</string>
 					<key>UISceneDelegateClassName</key>
-					<string>CarPlaySceneDelegate</string>
+					<string>$(PRODUCT_MODULE_NAME).CarPlaySceneDelegate</string>
 				</dict>
 			</array>
 		</dict>

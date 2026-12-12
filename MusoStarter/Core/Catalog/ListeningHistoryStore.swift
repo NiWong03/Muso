@@ -188,8 +188,69 @@ final class ListeningHistoryStore: ObservableObject {
         savePlayEvents()
     }
 
+    func mergeImportedRecent(_ imported: [MusicVideo]) {
+        guard !imported.isEmpty else { return }
+        var seen = Set(recent.map(\.id))
+        var changed = false
+        for video in imported where seen.insert(video.id).inserted {
+            recent.append(video)
+            changed = true
+        }
+        if changed {
+            recent = Array(recent.prefix(50))
+            if let storageKey, let data = try? JSONEncoder().encode(recent) {
+                defaults.set(data, forKey: storageKey)
+            }
+        }
+    }
+
     func summary(for range: StatsTimeRange) -> ListeningStatsSummary {
         ListeningStatsSummary.compute(from: playEvents, range: range)
+    }
+
+    /// Unique recently played tracks derived from the persistent play log (available even when not signed in).
+    var recentTracksFromPlayLog: [MusicVideo] {
+        var seen = Set<String>()
+        var result: [MusicVideo] = []
+        result.reserveCapacity(min(playEvents.count, 50))
+        for event in playEvents {
+            if seen.insert(event.video.id).inserted {
+                result.append(event.video)
+                if result.count >= 50 { break }
+            }
+        }
+        return result
+    }
+
+    /// Returns top-played Recap songs (30D prioritized, falling back to All-Time), unique recent songs,
+    /// and top played artist names for seeding personalized Home recommendations.
+    func recommendationSeeds(maxSongs: Int = 8) -> (topSongs: [MusicVideo], recentSongs: [MusicVideo], topArtists: [String]) {
+        let thirtyDay = summary(for: .thirtyDays)
+        let allTime = thirtyDay.topSongs.count >= maxSongs ? thirtyDay : summary(for: .allTime)
+
+        var seenIDs = Set<String>()
+        var topSongs: [MusicVideo] = []
+        for stat in thirtyDay.topSongs + allTime.topSongs {
+            guard !stat.video.id.hasPrefix("local_"), seenIDs.insert(stat.video.id).inserted else { continue }
+            topSongs.append(stat.video)
+            if topSongs.count >= maxSongs { break }
+        }
+
+        let recentPool = recent.isEmpty ? recentTracksFromPlayLog : recent
+        let recentSongs = recentPool.filter { !$0.id.hasPrefix("local_") }
+
+        var seenArtists = Set<String>()
+        var topArtists: [String] = []
+        for artist in thirtyDay.topArtists + allTime.topArtists {
+            let trimmed = artist.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  trimmed.caseInsensitiveCompare("Unknown Artist") != .orderedSame,
+                  seenArtists.insert(trimmed.lowercased()).inserted else { continue }
+            topArtists.append(trimmed)
+            if topArtists.count >= 10 { break }
+        }
+
+        return (topSongs, Array(recentSongs.prefix(20)), topArtists)
     }
 
     func clear() {
@@ -219,14 +280,19 @@ final class ListeningHistoryStore: ObservableObject {
         playEvents = decoded
     }
 
+    private static let ioQueue = DispatchQueue(label: "muso.history.playlog.io", qos: .utility)
+
     private func savePlayEvents() {
         let url = playLogURL()
-        if let data = try? JSONEncoder().encode(playEvents) {
-            try? data.write(to: url, options: .atomic)
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            var mutableURL = url
-            try? mutableURL.setResourceValues(values)
+        let snapshot = playEvents
+        Self.ioQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                var mutableURL = url
+                try? mutableURL.setResourceValues(values)
+            }
         }
     }
 }

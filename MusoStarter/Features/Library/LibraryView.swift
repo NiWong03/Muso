@@ -10,8 +10,15 @@ struct LibraryView: View {
     @ObservedObject var history: ListeningHistoryStore
     @ObservedObject var auth: GoogleAuthStore
     @ObservedObject var localAudio: LocalAudioLibraryStore = LocalAudioLibraryStore.shared
+    @ObservedObject private var syncService: YouTubeSyncService = YouTubeSyncService.shared
+    @ObservedObject private var followedArtists: FollowedArtistsStore = FollowedArtistsStore.shared
     var searchResolver: (String) async -> MusicVideo? = { _ in nil }
+    var loadArtistProfile: (ArtistSummary) async throws -> ArtistProfile = { _ in throw MusicDiscoveryError.invalidResponse }
+    var loadCollectionTracks: (MusicCollection) async throws -> [MusicVideo] = { _ in throw MusicDiscoveryError.invalidResponse }
     @State private var showsCreatePlaylist = false
+    @State private var renamingPlaylist: UserPlaylist?
+    @State private var renameDraft = ""
+    @State private var renameError: String?
 
     private var savedTracks: [MusicTrack] { tracks.filter { library.savedTrackIDs.contains($0.id) } }
 
@@ -19,6 +26,66 @@ struct LibraryView: View {
         NavigationStack {
             List {
                 Section("Your Library") {
+                    NavigationLink {
+                        LikedSongsView(library: library, player: player, downloads: downloads, auth: auth)
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                LinearGradient(
+                                    colors: [Color.purple, HomePalette.coral],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                                Image(systemName: "heart.fill")
+                                    .font(.title3.bold())
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 40, height: 40)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Liked Songs").font(.headline)
+                                Text(syncService.likedTracks.isEmpty
+                                     ? "Tap the heart on any song to save it here"
+                                     : "\(syncService.likedTracks.count) song\(syncService.likedTracks.count == 1 ? "" : "s")")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if !syncService.likedTracks.isEmpty {
+                                Button {
+                                    player.playVideos(syncService.likedTracks)
+                                } label: {
+                                    Image(systemName: "play.fill")
+                                        .foregroundStyle(HomePalette.coral)
+                                        .frame(width: 36, height: 36)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Play Liked Songs")
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+
+                    NavigationLink {
+                        FollowedArtistsView(
+                            player: player,
+                            library: library,
+                            downloads: downloads,
+                            loadProfile: loadArtistProfile,
+                            loadCollectionTracks: loadCollectionTracks
+                        )
+                    } label: {
+                        libraryHubRow(
+                            symbol: "person.2.fill",
+                            tint: Color.indigo,
+                            title: "Following",
+                            subtitle: followedArtists.artists.isEmpty
+                                ? "Artists & channels you follow"
+                                : "\(followedArtists.artists.count) artist\(followedArtists.artists.count == 1 ? "" : "s") & channel\(followedArtists.artists.count == 1 ? "" : "s")"
+                        )
+                    }
+
                     NavigationLink {
                         DownloadsView(downloads: downloads, player: player, library: library)
                     } label: {
@@ -105,6 +172,12 @@ struct LibraryView: View {
                             }
                         }
                         .contextMenu {
+                            Button("Rename playlist", systemImage: "pencil") {
+                                renameDraft = playlist.name
+                                renameError = nil
+                                renamingPlaylist = playlist
+                            }
+                            Divider()
                             PlaylistQueueActions(player: player, tracks: playlist.tracks)
                             if !playlist.tracks.isEmpty {
                                 Divider()
@@ -153,6 +226,34 @@ struct LibraryView: View {
                 CreatePlaylistView(library: library)
                     .presentationDetents([.medium])
                     .presentationDragIndicator(.visible)
+            }
+            .alert(
+                "Rename Playlist",
+                isPresented: Binding(
+                    get: { renamingPlaylist != nil },
+                    set: { if !$0 { renamingPlaylist = nil; renameError = nil } }
+                )
+            ) {
+                TextField("Playlist name", text: $renameDraft)
+                    .textInputAutocapitalization(.words)
+                Button("Cancel", role: .cancel) {
+                    renamingPlaylist = nil
+                    renameError = nil
+                }
+                Button("Save") {
+                    if let target = renamingPlaylist {
+                        if library.renamePlaylist(target.id, to: renameDraft) {
+                            renamingPlaylist = nil
+                            renameError = nil
+                        } else {
+                            renameError = "Enter a unique, non-empty playlist name."
+                        }
+                    }
+                }
+            } message: {
+                if let renameError {
+                    Text(renameError)
+                }
             }
         }
     }
@@ -267,6 +368,8 @@ struct UserPlaylistView: View {
     @ObservedObject var auth: GoogleAuthStore
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var statusBanner: String?
+    @State private var showsRenameAlert = false
+    @State private var renameDraft = ""
 
     private var playlist: UserPlaylist? { library.playlists.first { $0.id == playlistID } }
     private var duplicateCount: Int { library.duplicateCount(in: playlistID) }
@@ -280,7 +383,8 @@ struct UserPlaylistView: View {
                             MusicArtwork(
                                 url: playlist.tracks.first?.thumbnailURL,
                                 localURL: library.customCoverURL(for: playlist)
-                                    ?? playlist.tracks.first.flatMap { downloads.localArtworkURL(for: $0.id) ?? LocalAudioLibraryStore.shared.artworkURL(for: $0.id) }
+                                    ?? playlist.tracks.first.flatMap { downloads.localArtworkURL(for: $0.id) ?? LocalAudioLibraryStore.shared.artworkURL(for: $0.id) },
+                                maxPixelSize: 512
                             )
                             .frame(width: 88, height: 88)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -288,7 +392,16 @@ struct UserPlaylistView: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(playlist.name).font(.title3.bold()).lineLimit(2)
                                 Text("\(playlist.tracks.count) songs").font(.subheadline).foregroundStyle(.secondary)
-                                HStack(spacing: 12) {
+                                HStack(spacing: 10) {
+                                    Button {
+                                        renameDraft = playlist.name
+                                        showsRenameAlert = true
+                                    } label: {
+                                        Label("Rename", systemImage: "pencil")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .buttonStyle(.bordered)
+
                                     PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
                                         Label("Cover", systemImage: "photo")
                                             .font(.caption.weight(.semibold))
@@ -323,15 +436,34 @@ struct UserPlaylistView: View {
                                 .buttonStyle(.borderedProminent)
 
                                 Button {
-                                    downloads.downloadAll(playlist.tracks)
-                                    statusBanner = "Queued \(playlist.tracks.count) tracks for offline download."
+                                    player.playVideosShuffled(playlist.tracks)
                                 } label: {
-                                    Label("Download All", systemImage: "arrow.down.circle")
+                                    Label("Shuffle", systemImage: "shuffle")
                                         .frame(maxWidth: .infinity)
                                 }
                                 .buttonStyle(.bordered)
                             }
                             .padding(.vertical, 2)
+
+                            Button {
+                                let downloadable = playlist.tracks.filter { !LocalAudioLibraryStore.shared.isLocalTrackID($0.id) }
+                                downloads.downloadAll(downloadable)
+                                statusBanner = "Queued \(downloadable.count) track\(downloadable.count == 1 ? "" : "s") for offline download."
+                            } label: {
+                                Label("Download All", systemImage: "arrow.down.circle")
+                            }
+                        }
+
+                        Toggle(isOn: Binding(
+                            get: { playlist.autoDownload },
+                            set: { enabled in
+                                library.setAutoDownload(enabled, for: playlistID)
+                                statusBanner = enabled
+                                    ? "Auto-download enabled — all songs in \"\(playlist.name)\" will download automatically."
+                                    : "Auto-download turned off for \"\(playlist.name)\"."
+                            }
+                        )) {
+                            Label("Auto-Download Songs", systemImage: "arrow.down.circle.fill")
                         }
 
                         if duplicateCount > 0 {
@@ -412,6 +544,18 @@ struct UserPlaylistView: View {
         }
         .navigationTitle(playlist?.name ?? "Playlist")
         .navigationBarTitleDisplayMode(.inline)
+        .alert("Rename Playlist", isPresented: $showsRenameAlert) {
+            TextField("Playlist name", text: $renameDraft)
+                .textInputAutocapitalization(.words)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                if library.renamePlaylist(playlistID, to: renameDraft) {
+                    statusBanner = "Renamed playlist."
+                } else {
+                    statusBanner = "Enter a unique, non-empty playlist name."
+                }
+            }
+        }
     }
 }
 

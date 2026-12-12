@@ -5,17 +5,85 @@ struct DownloadableAudioSource: Equatable, Sendable {
     let fileExtension: String
     let userAgent: String?
     let audioInfo: AudioStreamMetadata?
+    let isHLS: Bool
 
     nonisolated init(
         url: URL,
         fileExtension: String,
         userAgent: String? = nil,
-        audioInfo: AudioStreamMetadata? = nil
+        audioInfo: AudioStreamMetadata? = nil,
+        isHLS: Bool = false
     ) {
         self.url = url
         self.fileExtension = fileExtension
         self.userAgent = userAgent
         self.audioInfo = audioInfo
+        self.isHLS = isHLS
+    }
+}
+
+/// Pure-Foundation M3U8 playlist parser for assembling standalone audio files from HLS-only streams (e.g. SoundCloud).
+@MainActor
+enum HLSPlaylistParser {
+    nonisolated static func parseVariantURL(fromMasterPlaylist text: String, baseURL: URL) -> URL? {
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var bestBandwidth = -1
+        var bestURL: URL?
+        var pendingBandwidth: Int?
+
+        for line in lines {
+            if line.isEmpty { continue }
+            if line.hasPrefix("#EXT-X-STREAM-INF:") {
+                pendingBandwidth = extractBandwidth(from: line) ?? 0
+            } else if !line.hasPrefix("#"), let bw = pendingBandwidth {
+                pendingBandwidth = nil
+                if let resolved = URL(string: line, relativeTo: baseURL)?.absoluteURL,
+                   DownloadPathSanitizer.validateHTTPS(resolved),
+                   bw >= bestBandwidth {
+                    bestBandwidth = bw
+                    bestURL = resolved
+                }
+            }
+        }
+        return bestURL
+    }
+
+    nonisolated static func parseMediaSegments(fromPlaylist text: String, baseURL: URL) -> (initMapURL: URL?, segmentURLs: [URL]) {
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var initMapURL: URL?
+        var segments: [URL] = []
+
+        for line in lines {
+            if line.isEmpty { continue }
+            if line.hasPrefix("#EXT-X-MAP:") {
+                if let uri = extractQuotedAttribute("URI", from: line),
+                   let resolved = URL(string: uri, relativeTo: baseURL)?.absoluteURL,
+                   DownloadPathSanitizer.validateHTTPS(resolved) {
+                    initMapURL = resolved
+                }
+                continue
+            }
+            if line.hasPrefix("#") { continue }
+            if let resolved = URL(string: line, relativeTo: baseURL)?.absoluteURL,
+               DownloadPathSanitizer.validateHTTPS(resolved) {
+                segments.append(resolved)
+            }
+        }
+        return (initMapURL, segments)
+    }
+
+    nonisolated private static func extractBandwidth(from tag: String) -> Int? {
+        guard let range = tag.range(of: "BANDWIDTH=") else { return nil }
+        let suffix = tag[range.upperBound...]
+        let digits = suffix.prefix(while: { $0.isNumber })
+        return Int(digits)
+    }
+
+    nonisolated private static func extractQuotedAttribute(_ name: String, from tag: String) -> String? {
+        let needle = "\(name)=\""
+        guard let start = tag.range(of: needle)?.upperBound else { return nil }
+        guard let end = tag[start...].firstIndex(of: "\"") else { return nil }
+        return String(tag[start..<end])
     }
 }
 

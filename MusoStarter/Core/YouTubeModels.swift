@@ -1,6 +1,6 @@
 import Foundation
 
-struct MusicVideo: Identifiable, Codable, Equatable {
+struct MusicVideo: Identifiable, Codable, Equatable, Sendable {
     let id: String
     let title: String
     let channelTitle: String

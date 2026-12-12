@@ -1,0 +1,56 @@
+{
+  "name": "Muso",
+  "identifier": "com.ethanhom.muso.source",
+  "subtitle": "Ad-free YouTube Music, SoundCloud & Local Audio Player for iOS",
+  "description": "Official custom source for Muso — a native iOS SwiftUI music player uniting YouTube Music, SoundCloud, offline downloads, real-time 10-band EQ & spatial audio, synced lyrics, Liked Songs, artist following, Siri App Shortcuts, Apple Watch, and CarPlay.",
+  "iconURL": "https://raw.githubusercontent.com/EthanHom/Muso/main/MusoStarter/Assets.xcassets/AppIcon.appiconset/muso-icon-default.png",
+  "headerURL": "https://raw.githubusercontent.com/EthanHom/Muso/main/MusoStarter/Assets.xcassets/AppIcon.appiconset/muso-icon-dark.png",
+  "website": "https://github.com/EthanHom/Muso",
+  "tintColor": "#FF5A5F",
+  "featuredApps": [
+    "niwong.MusoStarter"
+  ],
+  "apps": [
+    {
+      "name": "Muso",
+      "bundleIdentifier": "niwong.MusoStarter",
+      "developerName": "EthanHom",
+      "subtitle": "YouTube Music, SoundCloud & Offline Audio Player",
+      "localizedDescription": "Muso is a native SwiftUI music player built for iOS 26+ that brings YouTube Music, SoundCloud, and your local audio files together in one ad-free experience.\n\nHighlights:\n• YouTube Music & SoundCloud search, artist/channel following, and ad-free streaming\n• Full offline downloading (including YouTube M4A and SoundCloud progressive/HLS audio)\n• Auto Adaptive Streaming that adjusts audio quality based on Wi-Fi, Cellular, Low Data Mode, and live speed\n• Spotify-style Liked Songs playlist, custom playlists, M3U/CSV import & export, and full JSON backups\n• 10-band Graphic Equalizer, AutoEq headphone profiles, Loudness Normalization, and Spatial Audio\n• Synced & romanized lyrics, 5-song queue preloading, shuffle/repeat, crossfade, and sleep timer\n• Siri voice shortcuts (\"Hey Siri, play playlist [name] in Muso\"), Apple Watch sync, and CarPlay Audio",
+      "iconURL": "https://raw.githubusercontent.com/EthanHom/Muso/main/MusoStarter/Assets.xcassets/AppIcon.appiconset/muso-icon-default.png",
+      "tintColor": "#FF5A5F",
+      "category": "music",
+      "screenshots": [],
+      "versions": [
+        {
+          "version": "1.0.0",
+          "buildVersion": "1",
+          "date": "2026-12-07T00:00:00Z",
+          "localizedDescription": "Initial AltStore Classic & SideStore release: YouTube Music & SoundCloud streaming/downloads, Liked Songs playlist, Artist/Channel following, Auto Adaptive Streaming, Siri playlist shortcuts, Apple Watch, and CarPlay.",
+          "downloadURL": "https://github.com/EthanHom/Muso/releases/download/v1.0.0/Muso.ipa",
+          "size": 0,
+          "minOSVersion": "26.2"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSMotionUsageDescription": "Muso uses headphone motion sensors when you enable Spatial Audio head tracking.",
+          "NSSiriUsageDescription": "Muso uses Siri so you can play songs, playlists, and offline downloads by voice."
+        }
+      }
+    }
+  ],
+  "news": [
+    {
+      "title": "Welcome to the Muso AltStore / SideStore Source",
+      "identifier": "muso-welcome-v1",
+      "caption": "Install and update Muso automatically with AltStore Classic or SideStore.",
+      "date": "2026-12-07T00:00:00Z",
+      "tintColor": "#FF5A5F",
+      "notify": false,
+      "url": "https://github.com/EthanHom/Muso/blob/main/ALTSTORE_SIDESTORE_SETUP.md",
+      "appID": "niwong.MusoStarter"
+    }
+  ]
+}
